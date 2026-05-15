@@ -1,0 +1,19 @@
+{
+  "name": "@kembec/email-mcp-linux-arm64",
+  "version": "0.1.1",
+  "description": "email-mcp binary for linux arm64",
+  "os": ["linux"],
+  "cpu": ["arm64"],
+  "bin": {
+    "email-mcp": "bin/email-mcp"
+  },
+  "files": [
+    "bin/email-mcp",
+    "README.md"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Kembec/email-mcp.git"
+  },
+  "license": "MIT"
+}
