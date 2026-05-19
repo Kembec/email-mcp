@@ -120,8 +120,8 @@ impl ICloudClient {
         let mut session = self.connect().await?;
         session.select("INBOX").await?;
 
-        // IMAP SEARCH TEXT searches subject, body, and headers
-        let imap_query = format!("TEXT {:?}", query);
+        let safe_query: String = query.chars().filter(|c| *c != '\0' && *c != '\r' && *c != '\n').collect();
+        let imap_query = format!("TEXT {:?}", safe_query);
         let uids = session.search(&imap_query).await?;
 
         let mut uid_list: Vec<u32> = uids.into_iter().collect();

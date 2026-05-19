@@ -100,7 +100,12 @@ impl AppState {
         let data = serde_json::to_string_pretty(&AccountsFile {
             accounts: accounts.to_vec(),
         })?;
-        std::fs::write(path, data)?;
+        std::fs::write(path, &data)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+        }
         Ok(())
     }
 

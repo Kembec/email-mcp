@@ -40,7 +40,13 @@ impl OutlookClient {
             "drafts" => "Drafts",
             "trash" => "DeletedItems",
             "spam" => "JunkEmail",
-            other => other,
+            other => {
+                if other.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_') {
+                    other
+                } else {
+                    anyhow::bail!("invalid folder name '{other}'");
+                }
+            }
         };
 
         let url = format!(
