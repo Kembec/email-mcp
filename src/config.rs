@@ -68,6 +68,10 @@ impl AppState {
                 .unwrap_or_else(|| PathBuf::from("."))
                 .join("email-mcp")
         };
+        Self::with_dir(config_dir)
+    }
+
+    pub fn with_dir(config_dir: PathBuf) -> Result<Self> {
         std::fs::create_dir_all(&config_dir)?;
 
         let accounts_path = config_dir.join("accounts.json");
