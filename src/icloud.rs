@@ -48,11 +48,8 @@ impl ICloudClient {
     }
 
     pub async fn list_messages(&self, folder: &str, max: usize) -> Result<Value> {
-        let mailbox = imap_folder(folder);
+        let mailbox = imap_folder(folder)?;
         let mut session = self.connect().await?;
-        session.select(mailbox).await?;
-
-        // Fetch the last `max` messages by sequence
         let count = session.select(mailbox).await?.exists;
         let start = count.saturating_sub(max as u32) + 1;
         let range = format!("{}:{}", start, count);
@@ -192,14 +189,20 @@ impl ICloudClient {
     }
 }
 
-fn imap_folder(folder: &str) -> &str {
+fn imap_folder(folder: &str) -> anyhow::Result<&str> {
     match folder {
-        "inbox" | "" => "INBOX",
-        "sent" => "Sent Messages",
-        "drafts" => "Drafts",
-        "trash" => "Deleted Messages",
-        "spam" => "Junk",
-        other => other,
+        "inbox" | "" => Ok("INBOX"),
+        "sent" => Ok("Sent Messages"),
+        "drafts" => Ok("Drafts"),
+        "trash" => Ok("Deleted Messages"),
+        "spam" => Ok("Junk"),
+        other => {
+            if other.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_' || c == ' ') {
+                Ok(other)
+            } else {
+                anyhow::bail!("invalid folder name '{other}'")
+            }
+        }
     }
 }
 
