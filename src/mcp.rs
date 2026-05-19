@@ -14,7 +14,7 @@ pub async fn handle_line(line: &str, state: &Arc<AppState>) -> Option<String> {
             "result": {
                 "protocolVersion": "2024-11-05",
                 "capabilities": { "tools": {} },
-                "serverInfo": { "name": "email-mcp", "version": "0.1.0" }
+                "serverInfo": { "name": "email-mcp", "version": env!("CARGO_PKG_VERSION") }
             }
         }),
         "notifications/initialized" => return None,
