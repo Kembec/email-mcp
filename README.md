@@ -43,6 +43,17 @@ Or if installed globally:
 }
 ```
 
+### Codex CLI
+
+Add to `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.email]
+command = "npx"
+args = ["-y", "@kembec/email-mcp"]
+enabled = true
+```
+
 ### Custom config directory
 
 By default credentials are stored in `~/.config/email-mcp/accounts.json` (macOS/Linux) or `%APPDATA%\email-mcp\accounts.json` (Windows). Override with:
@@ -58,6 +69,17 @@ By default credentials are stored in `~/.config/email-mcp/accounts.json` (macOS/
     }
   }
 }
+```
+
+### Codex CLI
+
+Add to `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.email]
+command = "npx"
+args = ["-y", "@kembec/email-mcp"]
+enabled = true
 ```
 
 ## Setup
