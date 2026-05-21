@@ -1,6 +1,6 @@
 {
   "name": "@kembec/email-mcp",
-  "version": "0.1.9",
+  "version": "0.1.10",
   "description": "Multi-account email MCP for Gmail, Outlook, and iCloud",
   "bin": {
     "email-mcp": "./index.js"
@@ -8,14 +8,15 @@
   "main": "./index.js",
   "files": [
     "index.js",
-    "README.md"
+    "README.md",
+    "smithery.yaml"
   ],
   "optionalDependencies": {
-    "@kembec/email-mcp-darwin-arm64": "0.1.9",
-    "@kembec/email-mcp-darwin-x64": "0.1.9",
-    "@kembec/email-mcp-linux-x64": "0.1.9",
-    "@kembec/email-mcp-linux-arm64": "0.1.9",
-    "@kembec/email-mcp-win32-x64": "0.1.9"
+    "@kembec/email-mcp-darwin-arm64": "0.1.10",
+    "@kembec/email-mcp-darwin-x64": "0.1.10",
+    "@kembec/email-mcp-linux-x64": "0.1.10",
+    "@kembec/email-mcp-linux-arm64": "0.1.10",
+    "@kembec/email-mcp-win32-x64": "0.1.10"
   },
   "repository": {
     "type": "git",
