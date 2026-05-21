@@ -12,7 +12,8 @@ pub struct OutlookClient {
 impl OutlookClient {
     pub async fn new(state: &Arc<AppState>, account_id: &str) -> Result<Self> {
         let mut account = state
-            .get_account(account_id)?
+            .get_account(account_id)
+            .await?
             .ok_or_else(|| anyhow::anyhow!("account '{}' not found", account_id))?;
 
         let now = chrono::Utc::now().timestamp();
@@ -20,7 +21,7 @@ impl OutlookClient {
             || account.expires_at.map(|e| e < now + 60).unwrap_or(true)
         {
             oauth::refresh_token(&mut account).await?;
-            state.upsert_account(account.clone())?;
+            state.upsert_account(account.clone()).await?;
         }
 
         let access_token = account

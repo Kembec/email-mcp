@@ -117,7 +117,7 @@ pub async fn call(name: &str, args: Value, state: &Arc<AppState>) -> Value {
 async fn do_call(name: &str, args: Value, state: &Arc<AppState>) -> anyhow::Result<Value> {
     match name {
         "list_accounts" => {
-            let accounts = state.load_accounts()?;
+            let accounts = state.load_accounts().await?;
             let list: Vec<Value> = accounts
                 .iter()
                 .map(|a| {
@@ -130,13 +130,7 @@ async fn do_call(name: &str, args: Value, state: &Arc<AppState>) -> anyhow::Resu
                 })
                 .collect();
 
-            let pending: Vec<String> = state
-                .pending_auths
-                .lock()
-                .unwrap()
-                .keys()
-                .cloned()
-                .collect();
+            let pending: Vec<String> = state.pending_auths.lock().await.keys().cloned().collect();
 
             Ok(json!({
                 "content": [{
@@ -213,7 +207,7 @@ async fn do_call(name: &str, args: Value, state: &Arc<AppState>) -> anyhow::Resu
                 icloud_password: Some(app_password),
             };
 
-            state.upsert_account(account)?;
+            state.upsert_account(account).await?;
             Ok(json!({
                 "content": [{
                     "type": "text",
@@ -224,7 +218,7 @@ async fn do_call(name: &str, args: Value, state: &Arc<AppState>) -> anyhow::Resu
 
         "auth_remove" => {
             let account_id = args["account_id"].as_str().unwrap_or("");
-            let removed = state.remove_account(account_id)?;
+            let removed = state.remove_account(account_id).await?;
             Ok(json!({
                 "content": [{
                     "type": "text",
@@ -243,7 +237,8 @@ async fn do_call(name: &str, args: Value, state: &Arc<AppState>) -> anyhow::Resu
             let max = args["max_results"].as_u64().unwrap_or(20).min(50) as usize;
 
             let account = state
-                .get_account(account_id)?
+                .get_account(account_id)
+                .await?
                 .ok_or_else(|| anyhow::anyhow!("account '{}' not found", account_id))?;
 
             let result = match account.provider {
@@ -282,7 +277,8 @@ async fn do_call(name: &str, args: Value, state: &Arc<AppState>) -> anyhow::Resu
             let message_id = args["message_id"].as_str().unwrap_or("");
 
             let account = state
-                .get_account(account_id)?
+                .get_account(account_id)
+                .await?
                 .ok_or_else(|| anyhow::anyhow!("account '{}' not found", account_id))?;
 
             let result = match account.provider {
@@ -327,7 +323,8 @@ async fn do_call(name: &str, args: Value, state: &Arc<AppState>) -> anyhow::Resu
             let cc = args["cc"].as_str();
 
             let account = state
-                .get_account(account_id)?
+                .get_account(account_id)
+                .await?
                 .ok_or_else(|| anyhow::anyhow!("account '{}' not found", account_id))?;
 
             let msg_id = match account.provider {
@@ -371,7 +368,8 @@ async fn do_call(name: &str, args: Value, state: &Arc<AppState>) -> anyhow::Resu
             let max = args["max_results"].as_u64().unwrap_or(20).min(50) as usize;
 
             let account = state
-                .get_account(account_id)?
+                .get_account(account_id)
+                .await?
                 .ok_or_else(|| anyhow::anyhow!("account '{}' not found", account_id))?;
 
             let result = match account.provider {

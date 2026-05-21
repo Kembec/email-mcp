@@ -44,7 +44,7 @@ async fn main() -> Result<()> {
     while tasks.join_next().await.is_some() {}
 
     // Wait for background tasks (e.g. device code polling) to complete
-    let bg: Vec<_> = state.background_tasks.lock().unwrap().drain(..).collect();
+    let bg: Vec<_> = state.background_tasks.lock().await.drain(..).collect();
     for handle in bg {
         let _ = handle.await;
     }

@@ -63,7 +63,7 @@ async fn start_pkce(
     );
 
     {
-        let mut pending = state.pending_auths.lock().unwrap();
+        let mut pending = state.pending_auths.lock().await;
         pending.insert(
             account_id.clone(),
             PendingAuth {
@@ -160,7 +160,7 @@ async fn start_device_code(
             eprintln!("Device code poll error: {e}");
         }
     });
-    state.background_tasks.lock().unwrap().push(handle);
+    state.background_tasks.lock().await.push(handle);
 
     Ok(AuthStartResult {
         message: format!(
@@ -220,7 +220,7 @@ async fn poll_device_code(
                 expires_at: Some(expires_at),
                 icloud_password: None,
             };
-            state.upsert_account(account)?;
+            state.upsert_account(account).await?;
             eprintln!("Device code auth complete for account '{account_id}'");
             return Ok(());
         }
@@ -279,12 +279,12 @@ async fn handle_oauth_callback(
     let code = match code {
         Some(c) => c,
         None => {
-            state.pending_auths.lock().unwrap().remove(&account_id);
+            state.pending_auths.lock().await.remove(&account_id);
             return Ok(());
         }
     };
 
-    let pending = state.pending_auths.lock().unwrap().remove(&account_id);
+    let pending = state.pending_auths.lock().await.remove(&account_id);
     let pending = match pending {
         Some(p) => p,
         None => return Ok(()),
@@ -318,7 +318,7 @@ async fn handle_oauth_callback(
         icloud_password: None,
     };
 
-    state.upsert_account(account)?;
+    state.upsert_account(account).await?;
     eprintln!("OAuth complete for account '{account_id}'");
 
     Ok(())

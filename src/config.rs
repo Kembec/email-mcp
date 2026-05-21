@@ -2,7 +2,7 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use tokio::sync::Mutex;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
@@ -109,12 +109,12 @@ impl AppState {
         Ok(())
     }
 
-    pub fn load_accounts(&self) -> Result<Vec<Account>> {
-        Ok(self.accounts.lock().unwrap().clone())
+    pub async fn load_accounts(&self) -> Result<Vec<Account>> {
+        Ok(self.accounts.lock().await.clone())
     }
 
-    pub fn upsert_account(&self, account: Account) -> Result<()> {
-        let mut accounts = self.accounts.lock().unwrap();
+    pub async fn upsert_account(&self, account: Account) -> Result<()> {
+        let mut accounts = self.accounts.lock().await;
         if let Some(pos) = accounts.iter().position(|a| a.id == account.id) {
             accounts[pos] = account;
         } else {
@@ -123,18 +123,18 @@ impl AppState {
         Self::persist(&accounts, &self.accounts_path())
     }
 
-    pub fn get_account(&self, account_id: &str) -> Result<Option<Account>> {
+    pub async fn get_account(&self, account_id: &str) -> Result<Option<Account>> {
         Ok(self
             .accounts
             .lock()
-            .unwrap()
+            .await
             .iter()
             .find(|a| a.id == account_id)
             .cloned())
     }
 
-    pub fn remove_account(&self, account_id: &str) -> Result<bool> {
-        let mut accounts = self.accounts.lock().unwrap();
+    pub async fn remove_account(&self, account_id: &str) -> Result<bool> {
+        let mut accounts = self.accounts.lock().await;
         let before = accounts.len();
         accounts.retain(|a| a.id != account_id);
         if accounts.len() < before {
