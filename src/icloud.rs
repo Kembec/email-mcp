@@ -89,9 +89,7 @@ impl ICloudClient {
         let mut session = self.connect().await?;
         session.select("INBOX").await?;
 
-        let messages_stream = session
-            .uid_fetch(uid.to_string(), "BODY.PEEK[]")
-            .await?;
+        let messages_stream = session.uid_fetch(uid.to_string(), "BODY.PEEK[]").await?;
         let messages: Vec<_> = messages_stream.try_collect().await?;
         let _ = session.logout().await;
 
@@ -117,7 +115,10 @@ impl ICloudClient {
         let mut session = self.connect().await?;
         session.select("INBOX").await?;
 
-        let safe_query: String = query.chars().filter(|c| *c != '\0' && *c != '\r' && *c != '\n').collect();
+        let safe_query: String = query
+            .chars()
+            .filter(|c| *c != '\0' && *c != '\r' && *c != '\n')
+            .collect();
         let imap_query = format!("TEXT {:?}", safe_query);
         let uids = session.search(&imap_query).await?;
 
@@ -197,7 +198,10 @@ fn imap_folder(folder: &str) -> anyhow::Result<&str> {
         "trash" => Ok("Deleted Messages"),
         "spam" => Ok("Junk"),
         other => {
-            if other.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_' || c == ' ') {
+            if other
+                .chars()
+                .all(|c| c.is_alphanumeric() || c == '-' || c == '_' || c == ' ')
+            {
                 Ok(other)
             } else {
                 anyhow::bail!("invalid folder name '{other}'")

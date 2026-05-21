@@ -33,12 +33,8 @@ pub async fn start_oauth(
     client_secret: Option<String>,
 ) -> Result<AuthStartResult> {
     match provider {
-        Provider::Outlook => {
-            start_device_code(state, account_id, client_id, client_secret).await
-        }
-        Provider::Gmail => {
-            start_pkce(state, account_id, client_id, client_secret).await
-        }
+        Provider::Outlook => start_device_code(state, account_id, client_id, client_secret).await,
+        Provider::Gmail => start_pkce(state, account_id, client_id, client_secret).await,
         Provider::ICloud => anyhow::bail!("iCloud uses app passwords, not OAuth"),
     }
 }
@@ -248,12 +244,10 @@ async fn handle_oauth_callback(
     state: Arc<AppState>,
     account_id: String,
 ) -> Result<()> {
-    let (mut stream, _) = tokio::time::timeout(
-        std::time::Duration::from_secs(300),
-        listener.accept(),
-    )
-    .await
-    .map_err(|_| anyhow::anyhow!("OAuth auth timed out after 5 minutes"))??;
+    let (mut stream, _) =
+        tokio::time::timeout(std::time::Duration::from_secs(300), listener.accept())
+            .await
+            .map_err(|_| anyhow::anyhow!("OAuth auth timed out after 5 minutes"))??;
 
     let mut buf = [0u8; 8192];
     let n = stream.read(&mut buf).await?;
@@ -263,9 +257,7 @@ async fn handle_oauth_callback(
         let path = line.split_whitespace().nth(1)?;
         let query = path.split('?').nth(1)?;
         query.split('&').find_map(|param| {
-            let mut parts = param.splitn(2, '=');
-            let key = parts.next()?;
-            let val = parts.next()?;
+            let (key, val) = param.split_once('=')?;
             (key == "code").then(|| val.to_string())
         })
     });

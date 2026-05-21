@@ -42,5 +42,5 @@ pub async fn handle_line(line: &str, state: &Arc<AppState>) -> Option<String> {
         }),
     };
 
-    Some(serde_json::to_string(&response).ok()?)
+    serde_json::to_string(&response).ok()
 }

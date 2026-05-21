@@ -4,12 +4,12 @@ use std::sync::Arc;
 
 #[path = "../src/config.rs"]
 mod config;
-#[path = "../src/oauth.rs"]
-mod oauth;
 #[path = "../src/gmail.rs"]
 mod gmail;
 #[path = "../src/icloud.rs"]
 mod icloud;
+#[path = "../src/oauth.rs"]
+mod oauth;
 #[path = "../src/outlook.rs"]
 mod outlook;
 #[path = "../src/tools.rs"]
@@ -137,12 +137,7 @@ async fn test_auth_add_icloud_and_list() {
 
 #[tokio::test]
 async fn test_auth_remove_unknown_account_is_not_error() {
-    let v = tools::call(
-        "auth_remove",
-        json!({ "account_id": "ghost" }),
-        &state(),
-    )
-    .await;
+    let v = tools::call("auth_remove", json!({ "account_id": "ghost" }), &state()).await;
     assert!(!is_error(&v));
     assert!(text(&v).contains("not found"));
 }
@@ -168,12 +163,7 @@ async fn test_auth_remove_existing_account() {
 
 #[tokio::test]
 async fn test_list_messages_unknown_account() {
-    let v = tools::call(
-        "list_messages",
-        json!({ "account_id": "ghost" }),
-        &state(),
-    )
-    .await;
+    let v = tools::call("list_messages", json!({ "account_id": "ghost" }), &state()).await;
     assert!(is_error(&v));
 }
 

@@ -41,7 +41,10 @@ impl OutlookClient {
             "trash" => "DeletedItems",
             "spam" => "JunkEmail",
             other => {
-                if other.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_') {
+                if other
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || c == '-' || c == '_')
+                {
                     other
                 } else {
                     anyhow::bail!("invalid folder name '{other}'");
@@ -76,7 +79,10 @@ impl OutlookClient {
     }
 
     pub async fn get_message(&self, message_id: &str) -> Result<Value> {
-        let url = format!("https://graph.microsoft.com/v1.0/me/messages/{}", message_id);
+        let url = format!(
+            "https://graph.microsoft.com/v1.0/me/messages/{}",
+            message_id
+        );
         let msg: Value = self
             .http
             .get(&url)

@@ -167,9 +167,14 @@ async fn do_call(name: &str, args: Value, state: &Arc<AppState>) -> anyhow::Resu
                 .to_string();
             let client_secret = args["client_secret"].as_str().map(|s| s.to_string());
 
-            let result =
-                oauth::start_oauth(state.clone(), provider, account_id, client_id, client_secret)
-                    .await?;
+            let result = oauth::start_oauth(
+                state.clone(),
+                provider,
+                account_id,
+                client_id,
+                client_secret,
+            )
+            .await?;
 
             Ok(json!({
                 "content": [{
@@ -255,9 +260,12 @@ async fn do_call(name: &str, args: Value, state: &Arc<AppState>) -> anyhow::Resu
                         .await?
                 }
                 Provider::ICloud => {
-                    let account = account;
-                    let email = account.email.ok_or_else(|| anyhow::anyhow!("iCloud account has no email"))?;
-                    let password = account.icloud_password.ok_or_else(|| anyhow::anyhow!("iCloud account has no app password"))?;
+                    let email = account
+                        .email
+                        .ok_or_else(|| anyhow::anyhow!("iCloud account has no email"))?;
+                    let password = account
+                        .icloud_password
+                        .ok_or_else(|| anyhow::anyhow!("iCloud account has no app password"))?;
                     icloud::ICloudClient::new(&email, &password)
                         .list_messages(folder, max)
                         .await?
@@ -291,9 +299,15 @@ async fn do_call(name: &str, args: Value, state: &Arc<AppState>) -> anyhow::Resu
                         .await?
                 }
                 Provider::ICloud => {
-                    let email = account.email.ok_or_else(|| anyhow::anyhow!("iCloud account has no email"))?;
-                    let password = account.icloud_password.ok_or_else(|| anyhow::anyhow!("iCloud account has no app password"))?;
-                    let uid: u32 = message_id.parse().map_err(|_| anyhow::anyhow!("iCloud message_id must be a numeric UID"))?;
+                    let email = account
+                        .email
+                        .ok_or_else(|| anyhow::anyhow!("iCloud account has no email"))?;
+                    let password = account
+                        .icloud_password
+                        .ok_or_else(|| anyhow::anyhow!("iCloud account has no app password"))?;
+                    let uid: u32 = message_id
+                        .parse()
+                        .map_err(|_| anyhow::anyhow!("iCloud message_id must be a numeric UID"))?;
                     icloud::ICloudClient::new(&email, &password)
                         .get_message(uid)
                         .await?
@@ -330,8 +344,12 @@ async fn do_call(name: &str, args: Value, state: &Arc<AppState>) -> anyhow::Resu
                         .await?
                 }
                 Provider::ICloud => {
-                    let email = account.email.ok_or_else(|| anyhow::anyhow!("iCloud account has no email"))?;
-                    let password = account.icloud_password.ok_or_else(|| anyhow::anyhow!("iCloud account has no app password"))?;
+                    let email = account
+                        .email
+                        .ok_or_else(|| anyhow::anyhow!("iCloud account has no email"))?;
+                    let password = account
+                        .icloud_password
+                        .ok_or_else(|| anyhow::anyhow!("iCloud account has no app password"))?;
                     icloud::ICloudClient::new(&email, &password)
                         .send_message(to, subject, body, cc)
                         .await?;
@@ -370,8 +388,12 @@ async fn do_call(name: &str, args: Value, state: &Arc<AppState>) -> anyhow::Resu
                         .await?
                 }
                 Provider::ICloud => {
-                    let email = account.email.ok_or_else(|| anyhow::anyhow!("iCloud account has no email"))?;
-                    let password = account.icloud_password.ok_or_else(|| anyhow::anyhow!("iCloud account has no app password"))?;
+                    let email = account
+                        .email
+                        .ok_or_else(|| anyhow::anyhow!("iCloud account has no email"))?;
+                    let password = account
+                        .icloud_password
+                        .ok_or_else(|| anyhow::anyhow!("iCloud account has no app password"))?;
                     icloud::ICloudClient::new(&email, &password)
                         .search(query, max)
                         .await?

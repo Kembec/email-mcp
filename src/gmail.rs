@@ -76,9 +76,14 @@ impl GmailClient {
             );
             let http = self.http.clone();
             let token = self.access_token.clone();
-            handles.push(tokio::spawn(
-                async move { http.get(&url).bearer_auth(&token).send().await?.json::<Value>().await },
-            ));
+            handles.push(tokio::spawn(async move {
+                http.get(&url)
+                    .bearer_auth(&token)
+                    .send()
+                    .await?
+                    .json::<Value>()
+                    .await
+            }));
         }
 
         let mut messages = vec![];
@@ -193,9 +198,14 @@ impl GmailClient {
             );
             let http = self.http.clone();
             let token = self.access_token.clone();
-            handles.push(tokio::spawn(
-                async move { http.get(&url).bearer_auth(&token).send().await?.json::<Value>().await },
-            ));
+            handles.push(tokio::spawn(async move {
+                http.get(&url)
+                    .bearer_auth(&token)
+                    .send()
+                    .await?
+                    .json::<Value>()
+                    .await
+            }));
         }
 
         let mut messages = vec![];
