@@ -1,0 +1,16 @@
+startCommand:
+  type: stdio
+  configSchema:
+    type: object
+    properties:
+      EMAIL_MCP_CONFIG_DIR:
+        type: string
+        description: "Directory where account credentials are stored (default: ~/.config/email-mcp)"
+  commandFunction: |
+    (config) => ({
+      command: "npx",
+      args: ["-y", "@kembec/email-mcp"],
+      env: config.EMAIL_MCP_CONFIG_DIR
+        ? { EMAIL_MCP_CONFIG_DIR: config.EMAIL_MCP_CONFIG_DIR }
+        : {}
+    })
