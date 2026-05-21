@@ -25,7 +25,7 @@ jobs:
             target: x86_64-unknown-linux-musl
             platform_dir: npm-linux-x64
             bin: email-mcp
-          - os: ubuntu-22.04
+          - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-musl
             platform_dir: npm-linux-arm64
             bin: email-mcp
@@ -54,11 +54,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y musl-tools
-          if [[ "${{ matrix.target }}" == "aarch64-unknown-linux-musl" ]]; then
-            sudo apt-get install -y gcc-aarch64-linux-gnu
-            echo '[target.aarch64-unknown-linux-musl]' >> ~/.cargo/config.toml
-            echo 'linker = "aarch64-linux-gnu-gcc"' >> ~/.cargo/config.toml
-          fi
+          echo "musl-tools installed"
       - uses: Swatinem/rust-cache@v2
       - name: Build release binary
         shell: bash
