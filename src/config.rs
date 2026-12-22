@@ -147,19 +147,29 @@ impl AppState {
     }
 
     /// Stores renewed tokens only if the account still holds the grant they came from: it may have
-    /// been signed in again, with other access, while the request was in flight.
+    /// been signed in again, with other access, while the request was in flight. When a parallel call
+    /// renewed the same access first, its tokens stay and the caller goes on with its own.
     pub async fn save_refreshed(&self, used_grant: Option<&str>, account: &Account) -> Result<()> {
         let mut accounts = self.accounts.lock().await;
         Self::reload(&mut accounts, &self.accounts_path());
         let current = accounts
             .iter_mut()
-            .find(|a| a.id == account.id && a.refresh_token.as_deref() == used_grant)
+            .find(|a| {
+                a.id == account.id
+                    && a.read_only == account.read_only
+                    && a.tenant == account.tenant
+                    && a.client_id == account.client_id
+                    && a.email == account.email
+            })
             .ok_or_else(|| {
                 anyhow::anyhow!(
                     "account '{}' changed during token refresh; try again",
                     account.id
                 )
             })?;
+        if current.refresh_token.as_deref() != used_grant {
+            return Ok(());
+        }
         *current = account.clone();
         Self::persist(&accounts, &self.accounts_path())
     }

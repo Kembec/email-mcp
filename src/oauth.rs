@@ -230,6 +230,7 @@ async fn poll_device_code(
 
         if resp.status().is_success() {
             let token: TokenResponse = resp.json().await?;
+            policy::check_granted(access.read_only, token.scope.as_deref())?;
             let email = get_user_email(&Provider::Outlook, &token.access_token)
                 .await
                 .ok();
@@ -328,6 +329,8 @@ async fn handle_oauth_callback(
     )
     .await?;
 
+    policy::check_granted(pending.read_only, token.scope.as_deref())?;
+
     let email = get_user_email(&pending.provider, &token.access_token)
         .await
         .ok();
@@ -359,6 +362,8 @@ struct TokenResponse {
     access_token: String,
     refresh_token: Option<String>,
     expires_in: Option<u64>,
+    // Left out by the provider when it granted exactly what was asked.
+    scope: Option<String>,
 }
 
 async fn exchange_code(
@@ -407,6 +412,7 @@ pub async fn refresh_token(account: &mut Account) -> Result<()> {
     }
 
     let token: TokenResponse = resp.json().await?;
+    policy::check_granted(account.read_only, token.scope.as_deref())?;
     account.access_token = Some(token.access_token);
     if let Some(rt) = token.refresh_token {
         account.refresh_token = Some(rt);

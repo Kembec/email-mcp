@@ -268,6 +268,20 @@ async fn a_stale_process_cannot_restore_full_access() {
         .unwrap();
     let stored = second.get_account("a").await.unwrap().unwrap();
     assert_eq!(stored.access_token.as_deref(), Some("renewed"));
+
+    // A parallel refresh of the same access that arrives second neither fails nor overwrites.
+    let mut winner = stored.clone();
+    winner.refresh_token = Some("rotated".into());
+    second.upsert_account(winner).await.unwrap();
+    let mut late = stored;
+    late.access_token = Some("late".into());
+    first
+        .save_refreshed(Some("read-only-grant"), &late)
+        .await
+        .unwrap();
+    let kept = second.get_account("a").await.unwrap().unwrap();
+    assert_eq!(kept.refresh_token.as_deref(), Some("rotated"));
+    assert_eq!(kept.access_token.as_deref(), Some("renewed"));
 }
 
 #[tokio::test]
