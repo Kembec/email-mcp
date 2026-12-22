@@ -157,7 +157,7 @@ Pass `"read_only": true` to `auth_start`. The choice is stored with the account 
 | Gmail | `gmail.readonly`, `userinfo.email` |
 | Outlook | `Mail.Read`, `User.Read`, `offline_access` |
 
-`send_message` is refused on a read-only account before any network call. Without `read_only`, accounts keep full access (`gmail.modify`; `Mail.ReadWrite` + `Mail.Send`). To change the mode, run `auth_start` again with the same `account_id`; revoke the previous grant in your Google or Microsoft account if you want the old permissions gone.
+`send_message` is refused on a read-only account before any network call. `auth_add_icloud` also takes `read_only`, but there it only blocks `send_message`: an app-specific password always has full access. Without `read_only`, accounts keep full access (`gmail.modify`; `Mail.ReadWrite` + `Mail.Send`). To change the mode, run `auth_start` again with the same `account_id`; revoke the previous grant in your Google or Microsoft account if you want the old permissions gone.
 
 ## Attachments
 

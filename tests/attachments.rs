@@ -197,6 +197,28 @@ async fn gmail_lists_and_downloads() {
 }
 
 #[tokio::test]
+async fn gmail_message_that_is_only_the_file() {
+    let message = json!({ "payload": { "partId": "", "filename": "st.pdf",
+        "mimeType": "application/pdf", "body": { "size": 5, "attachmentId": "volatile" } } });
+    let base = serve(vec![
+        (
+            "/attachments/volatile",
+            json!({ "data": "aGVsbG8=" }).to_string(),
+        ),
+        ("/messages/m1?format=full", message.to_string()),
+    ])
+    .await;
+    let client = gmail_client(base);
+    let listed = client.list_attachments("m1").await.unwrap();
+    assert_eq!(listed[0].id, "root");
+    let saved = client
+        .download_attachment("m1", &listed[0].id, &temp("gmail-root"), 100)
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(saved.path).unwrap(), b"hello");
+}
+
+#[tokio::test]
 async fn outlook_lists_and_downloads() {
     let file = json!({ "@odata.type": "#microsoft.graph.fileAttachment", "id": "f1",
         "name": "st.pdf", "contentType": "application/pdf", "size": 5 });

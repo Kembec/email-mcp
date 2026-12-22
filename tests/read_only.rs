@@ -238,3 +238,50 @@ async fn mode_and_tenant_survive_a_restart() {
     assert!(loaded.read_only);
     assert_eq!(loaded.tenant.as_deref(), Some("common"));
 }
+
+#[tokio::test]
+async fn a_stale_process_cannot_restore_full_access() {
+    let first = state("stale");
+    first
+        .upsert_account(account(Provider::Gmail, false, None))
+        .await
+        .unwrap();
+    let mut stale = first.get_account("a").await.unwrap().unwrap();
+
+    let second = AppState::with_dir(first.config_dir.clone()).unwrap();
+    let mut narrowed = account(Provider::Gmail, true, None);
+    narrowed.refresh_token = Some("read-only-grant".into());
+    second.upsert_account(narrowed).await.unwrap();
+
+    stale.access_token = Some("full-access".into());
+    assert!(first.save_refreshed(Some("rt"), &stale).await.is_err());
+    let kept = first.get_account("a").await.unwrap().unwrap();
+    assert!(kept.read_only);
+    assert_eq!(kept.access_token, None);
+
+    // The ordinary refresh still stores its tokens.
+    let mut fresh = kept;
+    fresh.access_token = Some("renewed".into());
+    first
+        .save_refreshed(Some("read-only-grant"), &fresh)
+        .await
+        .unwrap();
+    let stored = second.get_account("a").await.unwrap().unwrap();
+    assert_eq!(stored.access_token.as_deref(), Some("renewed"));
+}
+
+#[tokio::test]
+async fn mistyped_limits_and_icloud_mode_are_not_ignored() {
+    let s = state("strict");
+    let icloud = |read_only: Value| json!({ "account_id": "i", "email": "a@icloud.com", "app_password": "p", "read_only": read_only });
+    let refused = tools::call("auth_add_icloud", icloud(json!("true")), &s).await;
+    assert!(text(&refused).contains("read_only must be a boolean"));
+    tools::call("auth_add_icloud", icloud(json!(true)), &s).await;
+    let send = json!({ "account_id": "i", "to": "x@y.z", "subject": "s", "body": "b" });
+    assert!(text(&tools::call("send_message", send, &s).await).contains("read-only"));
+
+    let args = json!({ "account_id": "i", "message_id": "m", "attachment_id": "1",
+        "directory": "/", "max_bytes": "1000" });
+    let limited = tools::call("download_attachment", args, &s).await;
+    assert!(text(&limited).contains("max_bytes must be"));
+}

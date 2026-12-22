@@ -58,8 +58,8 @@ pub struct PendingAuth {
 
 pub struct AppState {
     pub config_dir: PathBuf,
-    // In-memory store — single source of truth; also persisted to disk.
-    // The Mutex serializes all reads and writes so concurrent tasks can't corrupt the file.
+    // Copy of accounts.json, re-read before each use: another process may have changed an account,
+    // and a stale copy must not bring back its old access. The Mutex serializes this process.
     accounts: Mutex<Vec<Account>>,
     pub pending_auths: Mutex<HashMap<String, PendingAuth>>,
     // Background task handles (e.g. device code polling) that must finish before shutdown.
@@ -107,21 +107,37 @@ impl AppState {
         let data = serde_json::to_string_pretty(&AccountsFile {
             accounts: accounts.to_vec(),
         })?;
-        std::fs::write(path, &data)?;
+        // Written aside and renamed, so no reader sees half a file or one open to other users.
+        let partial = path.with_extension(format!("json.{}.tmp", std::process::id()));
+        let _ = std::fs::remove_file(&partial);
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
         #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
-        }
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        std::io::Write::write_all(&mut options.open(&partial)?, data.as_bytes())?;
+        std::fs::rename(&partial, path)?;
         Ok(())
     }
 
+    /// An unreadable file keeps the copy in memory.
+    fn reload(accounts: &mut Vec<Account>, path: &PathBuf) {
+        let stored = std::fs::read_to_string(path)
+            .ok()
+            .and_then(|data| serde_json::from_str::<AccountsFile>(&data).ok());
+        if let Some(file) = stored {
+            *accounts = file.accounts;
+        }
+    }
+
     pub async fn load_accounts(&self) -> Result<Vec<Account>> {
-        Ok(self.accounts.lock().await.clone())
+        let mut accounts = self.accounts.lock().await;
+        Self::reload(&mut accounts, &self.accounts_path());
+        Ok(accounts.clone())
     }
 
     pub async fn upsert_account(&self, account: Account) -> Result<()> {
         let mut accounts = self.accounts.lock().await;
+        Self::reload(&mut accounts, &self.accounts_path());
         if let Some(pos) = accounts.iter().position(|a| a.id == account.id) {
             accounts[pos] = account;
         } else {
@@ -130,18 +146,32 @@ impl AppState {
         Self::persist(&accounts, &self.accounts_path())
     }
 
+    /// Stores renewed tokens only if the account still holds the grant they came from: it may have
+    /// been signed in again, with other access, while the request was in flight.
+    pub async fn save_refreshed(&self, used_grant: Option<&str>, account: &Account) -> Result<()> {
+        let mut accounts = self.accounts.lock().await;
+        Self::reload(&mut accounts, &self.accounts_path());
+        let current = accounts
+            .iter_mut()
+            .find(|a| a.id == account.id && a.refresh_token.as_deref() == used_grant)
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "account '{}' changed during token refresh; try again",
+                    account.id
+                )
+            })?;
+        *current = account.clone();
+        Self::persist(&accounts, &self.accounts_path())
+    }
+
     pub async fn get_account(&self, account_id: &str) -> Result<Option<Account>> {
-        Ok(self
-            .accounts
-            .lock()
-            .await
-            .iter()
-            .find(|a| a.id == account_id)
-            .cloned())
+        let accounts = self.load_accounts().await?;
+        Ok(accounts.into_iter().find(|a| a.id == account_id))
     }
 
     pub async fn remove_account(&self, account_id: &str) -> Result<bool> {
         let mut accounts = self.accounts.lock().await;
+        Self::reload(&mut accounts, &self.accounts_path());
         let before = accounts.len();
         accounts.retain(|a| a.id != account_id);
         if accounts.len() < before {

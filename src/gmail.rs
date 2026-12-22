@@ -23,8 +23,11 @@ impl GmailClient {
         if account.access_token.is_none()
             || account.expires_at.map(|e| e < now + 60).unwrap_or(true)
         {
+            let used_grant = account.refresh_token.clone();
             oauth::refresh_token(&mut account).await?;
-            state.upsert_account(account.clone()).await?;
+            state
+                .save_refreshed(used_grant.as_deref(), &account)
+                .await?;
         }
 
         let access_token = account

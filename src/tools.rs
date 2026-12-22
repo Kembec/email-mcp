@@ -116,7 +116,7 @@ async fn do_call(name: &str, args: Value, state: &Arc<AppState>) -> anyhow::Resu
                 refresh_token: None,
                 expires_at: None,
                 icloud_password: Some(app_password),
-                read_only: false,
+                read_only: read_only_option(&args)?,
                 tenant: None,
             };
 
@@ -331,12 +331,16 @@ async fn do_call(name: &str, args: Value, state: &Arc<AppState>) -> anyhow::Resu
 }
 
 /// A mistyped option must fail instead of silently granting write access.
-fn access_options(args: &Value, provider: &Provider) -> anyhow::Result<oauth::AccessOptions> {
-    let read_only = match &args["read_only"] {
-        Value::Null => false,
-        Value::Bool(value) => *value,
+fn read_only_option(args: &Value) -> anyhow::Result<bool> {
+    match &args["read_only"] {
+        Value::Null => Ok(false),
+        Value::Bool(value) => Ok(*value),
         _ => anyhow::bail!("read_only must be a boolean"),
-    };
+    }
+}
+
+fn access_options(args: &Value, provider: &Provider) -> anyhow::Result<oauth::AccessOptions> {
+    let read_only = read_only_option(args)?;
     let tenant = match &args["tenant"] {
         Value::Null => None,
         Value::String(value) => Some(value.clone()),
@@ -397,7 +401,15 @@ async fn download_attachment(args: &Value, state: &Arc<AppState>) -> anyhow::Res
     let message_id = required(args, "message_id")?;
     let attachment_id = required(args, "attachment_id")?;
     let directory = Path::new(required(args, "directory")?);
-    let limit = attachments::size_limit(args["max_bytes"].as_u64());
+    let requested = match &args["max_bytes"] {
+        Value::Null => None,
+        value => Some(
+            value
+                .as_u64()
+                .ok_or_else(|| anyhow::anyhow!("max_bytes must be a non-negative integer"))?,
+        ),
+    };
+    let limit = attachments::size_limit(requested);
     let provider = attachment_account(account_id, state).await?.provider;
     attachments::check_directory(directory)?;
 

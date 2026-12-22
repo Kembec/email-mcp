@@ -1,5 +1,6 @@
 //! Gmail attachments. The public id is the MIME part id: Gmail's own
-//! `attachmentId` changes between requests.
+//! `attachmentId` changes between requests. A message that is nothing but the
+//! file has an empty part id, listed as `root`.
 
 use crate::attachments::{self, AttachmentInfo, SavedAttachment};
 use crate::gmail::GmailClient;
@@ -14,6 +15,7 @@ const BASE64: GeneralPurpose = GeneralPurpose::new(
     &URL_SAFE,
     GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent),
 );
+const ROOT_PART_ID: &str = "root";
 const MAX_MESSAGE_JSON_BYTES: u64 = 64 * 1024 * 1024;
 
 impl GmailClient {
@@ -35,7 +37,7 @@ impl GmailClient {
         let message = self.full_message(message_id).await?;
         let part = attachment_parts(&message["payload"])
             .into_iter()
-            .find(|p| p["partId"].as_str() == Some(attachment_id))
+            .find(|p| part_id(p) == attachment_id)
             .ok_or_else(|| anyhow::anyhow!("attachment '{attachment_id}' not found"))?;
         let found = info(part);
         attachments::check_size(found.size, limit)?;
@@ -94,9 +96,16 @@ pub fn attachment_parts(part: &Value) -> Vec<&Value> {
     found
 }
 
+fn part_id(part: &Value) -> &str {
+    part["partId"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .unwrap_or(ROOT_PART_ID)
+}
+
 fn info(part: &Value) -> AttachmentInfo {
     AttachmentInfo {
-        id: part["partId"].as_str().unwrap_or_default().to_string(),
+        id: part_id(part).to_string(),
         name: part["filename"].as_str().unwrap_or_default().to_string(),
         content_type: part["mimeType"].as_str().unwrap_or_default().to_string(),
         size: part["body"]["size"].as_u64().unwrap_or(0),

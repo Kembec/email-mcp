@@ -33,7 +33,8 @@ pub fn list() -> Value {
                 "properties": {
                     "account_id": { "type": "string" },
                     "email": { "type": "string", "description": "iCloud email (e.g. user@icloud.com)" },
-                    "app_password": { "type": "string", "description": "App-Specific Password from appleid.apple.com" }
+                    "app_password": { "type": "string", "description": "App-Specific Password from appleid.apple.com" },
+                    "read_only": { "type": "boolean", "description": "Refuse send_message for this account (default false). The password itself still has full access" }
                 },
                 "required": ["account_id", "email", "app_password"]
             }
