@@ -2,16 +2,26 @@ use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::Arc;
 
+#[path = "../src/attachments.rs"]
+mod attachments;
 #[path = "../src/config.rs"]
 mod config;
 #[path = "../src/gmail.rs"]
 mod gmail;
+#[path = "../src/gmail_attachments.rs"]
+mod gmail_attachments;
 #[path = "../src/icloud.rs"]
 mod icloud;
 #[path = "../src/oauth.rs"]
 mod oauth;
 #[path = "../src/outlook.rs"]
 mod outlook;
+#[path = "../src/outlook_attachments.rs"]
+mod outlook_attachments;
+#[path = "../src/policy.rs"]
+mod policy;
+#[path = "../src/tool_schemas.rs"]
+mod tool_schemas;
 #[path = "../src/tools.rs"]
 mod tools;
 

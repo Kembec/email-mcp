@@ -8,7 +8,8 @@ use std::sync::Arc;
 
 pub struct GmailClient {
     pub access_token: String,
-    http: reqwest::Client,
+    pub(crate) http: reqwest::Client,
+    pub(crate) api_base: String,
 }
 
 impl GmailClient {
@@ -22,8 +23,11 @@ impl GmailClient {
         if account.access_token.is_none()
             || account.expires_at.map(|e| e < now + 60).unwrap_or(true)
         {
+            let used_grant = account.refresh_token.clone();
             oauth::refresh_token(&mut account).await?;
-            state.upsert_account(account.clone()).await?;
+            state
+                .save_refreshed(used_grant.as_deref(), &account)
+                .await?;
         }
 
         let access_token = account
@@ -33,6 +37,7 @@ impl GmailClient {
         Ok(Self {
             access_token,
             http: reqwest::Client::new(),
+            api_base: "https://gmail.googleapis.com/gmail/v1/users/me".to_string(),
         })
     }
 

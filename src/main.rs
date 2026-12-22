@@ -3,12 +3,17 @@ use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::task::JoinSet;
 
+mod attachments;
 mod config;
 mod gmail;
+mod gmail_attachments;
 mod icloud;
 mod mcp;
 mod oauth;
 mod outlook;
+mod outlook_attachments;
+mod policy;
+mod tool_schemas;
 mod tools;
 
 pub use config::AppState;

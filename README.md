@@ -91,6 +91,8 @@ enabled = true
 3. Create OAuth2 credentials → Desktop app → copy Client ID and Client Secret
 4. Add `http://127.0.0.1` to Authorized redirect URIs (any port)
 
+For a read-only account add the `gmail.readonly` scope to the consent screen (see [Read-only accounts](#read-only-accounts)).
+
 Then call `auth_start`:
 
 ```json
@@ -126,6 +128,8 @@ Then call `auth_start`:
 }
 ```
 
+For a work or school (Microsoft 365) account, register the app for organizational accounts and pass `tenant`: `organizations`, `common`, the tenant GUID or a verified domain. The default is `consumers` (personal accounts only). Some organizations require an administrator to approve the app.
+
 Outlook uses **device code flow**: the tool returns a short URL and a code (e.g. `https://microsoft.com/devicelogin` + code `ABCD1234`). Open the URL, enter the code, and sign in. Auth completes in the background automatically.
 
 ### iCloud
@@ -144,6 +148,42 @@ Outlook uses **device code flow**: the tool returns a short URL and a code (e.g.
 }
 ```
 
+## Read-only accounts
+
+Pass `"read_only": true` to `auth_start`. The choice is stored with the account and used on every token refresh.
+
+| Provider | Scopes requested |
+|----------|------------------|
+| Gmail | `gmail.readonly`, `userinfo.email` |
+| Outlook | `Mail.Read`, `User.Read`, `offline_access` |
+
+`send_message` is refused on a read-only account before any network call. `auth_add_icloud` also takes `read_only`, but there it only blocks `send_message`: an app-specific password always has full access. Without `read_only`, accounts keep full access (`gmail.modify`; `Mail.ReadWrite` + `Mail.Send`). To change the mode, run `auth_start` again with the same `account_id`; revoke the previous grant in your Google or Microsoft account if you want the old permissions gone.
+
+## Attachments
+
+`list_attachments` returns `id`, `name`, `content_type` and `size` for each attachment. `download_attachment` saves one of them:
+
+```json
+{
+  "name": "download_attachment",
+  "arguments": {
+    "account_id": "work",
+    "message_id": "MESSAGE_ID",
+    "attachment_id": "ID_FROM_LIST_ATTACHMENTS",
+    "directory": "/absolute/path/to/an/existing/directory"
+  }
+}
+```
+
+It returns the `path`, `bytes` and `sha256` of the file, never its content.
+
+- The file name comes from the sender and is sanitized (no path separators, no `..`, no leading dot).
+- Existing files are never overwritten; the call fails instead.
+- On macOS and Linux the file is created with mode `0600`.
+- The limit is 25 MiB; `max_bytes` can only lower it.
+- Outlook can download file attachments only (not attached messages or cloud links).
+- iCloud attachments are not supported.
+
 ## Tools
 
 | Tool | Description |
@@ -154,7 +194,9 @@ Outlook uses **device code flow**: the tool returns a short URL and a code (e.g.
 | `auth_remove` | Remove an account |
 | `list_messages` | List recent emails (folders: inbox, sent, drafts, trash, spam) |
 | `get_message` | Get full content of a specific email |
-| `send_message` | Send an email (supports `to`, `cc`) |
+| `list_attachments` | List the attachments of an email (Gmail, Outlook) |
+| `download_attachment` | Save an attachment to a local directory (Gmail, Outlook) |
+| `send_message` | Send an email (supports `to`, `cc`); refused on read-only accounts |
 | `search_messages` | Search emails (Gmail: `from:`, `subject:`, `has:attachment` etc; Outlook: KQL) |
 
 All tools require `account_id` to select the account.
