@@ -5,8 +5,9 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 
 pub struct OutlookClient {
-    access_token: String,
-    http: reqwest::Client,
+    pub(crate) access_token: String,
+    pub(crate) http: reqwest::Client,
+    pub(crate) api_base: String,
 }
 
 impl OutlookClient {
@@ -31,6 +32,7 @@ impl OutlookClient {
         Ok(Self {
             access_token,
             http: reqwest::Client::new(),
+            api_base: "https://graph.microsoft.com/v1.0".to_string(),
         })
     }
 

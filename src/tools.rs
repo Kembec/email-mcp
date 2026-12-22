@@ -1,108 +1,10 @@
 use crate::config::{Account, AppState, Provider};
-use crate::{gmail, icloud, oauth, outlook};
+use crate::{attachments, gmail, icloud, oauth, outlook, policy};
 use serde_json::{json, Value};
+use std::path::Path;
 use std::sync::Arc;
 
-pub fn list() -> Value {
-    json!([
-        {
-            "name": "list_accounts",
-            "description": "List all configured email accounts and their authentication status",
-            "inputSchema": { "type": "object", "properties": {} }
-        },
-        {
-            "name": "auth_start",
-            "description": "Start OAuth2 authentication for a Gmail or Outlook account. Gmail: opens a browser redirect flow. Outlook: uses device code flow (visit a URL and enter a short code). Auth completes automatically.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "provider": { "type": "string", "enum": ["gmail", "outlook"] },
-                    "account_id": { "type": "string", "description": "Unique label for this account (e.g. 'work', 'personal')" },
-                    "client_id": { "type": "string", "description": "OAuth2 client ID from Google Cloud Console or Azure AD" },
-                    "client_secret": { "type": "string", "description": "OAuth2 client secret (required for Gmail; optional for Outlook public clients)" }
-                },
-                "required": ["provider", "account_id", "client_id"]
-            }
-        },
-        {
-            "name": "auth_add_icloud",
-            "description": "Add an iCloud account using an App-Specific Password. Generate one at appleid.apple.com → Sign-In & Security → App-Specific Passwords.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "account_id": { "type": "string" },
-                    "email": { "type": "string", "description": "iCloud email (e.g. user@icloud.com)" },
-                    "app_password": { "type": "string", "description": "App-Specific Password from appleid.apple.com" }
-                },
-                "required": ["account_id", "email", "app_password"]
-            }
-        },
-        {
-            "name": "auth_remove",
-            "description": "Remove a configured account",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "account_id": { "type": "string" }
-                },
-                "required": ["account_id"]
-            }
-        },
-        {
-            "name": "list_messages",
-            "description": "List recent emails from an account",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "account_id": { "type": "string" },
-                    "folder": { "type": "string", "description": "inbox (default), sent, drafts, trash, spam" },
-                    "max_results": { "type": "integer", "description": "Max messages to return (default 20, max 50)" }
-                },
-                "required": ["account_id"]
-            }
-        },
-        {
-            "name": "get_message",
-            "description": "Get full content of a specific email",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "account_id": { "type": "string" },
-                    "message_id": { "type": "string" }
-                },
-                "required": ["account_id", "message_id"]
-            }
-        },
-        {
-            "name": "send_message",
-            "description": "Send an email from a configured account",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "account_id": { "type": "string" },
-                    "to": { "type": "string", "description": "Recipient email address" },
-                    "subject": { "type": "string" },
-                    "body": { "type": "string", "description": "Plain text body" },
-                    "cc": { "type": "string", "description": "CC address (optional)" }
-                },
-                "required": ["account_id", "to", "subject", "body"]
-            }
-        },
-        {
-            "name": "search_messages",
-            "description": "Search emails. Gmail supports operators (from:, subject:, has:attachment, etc). Outlook uses KQL syntax.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "account_id": { "type": "string" },
-                    "query": { "type": "string" },
-                    "max_results": { "type": "integer", "description": "Max results (default 20, max 50)" }
-                },
-                "required": ["account_id", "query"]
-            }
-        }
-    ])
-}
+pub use crate::tool_schemas::list;
 
 pub async fn call(name: &str, args: Value, state: &Arc<AppState>) -> Value {
     match do_call(name, args, state).await {
@@ -121,12 +23,19 @@ async fn do_call(name: &str, args: Value, state: &Arc<AppState>) -> anyhow::Resu
             let list: Vec<Value> = accounts
                 .iter()
                 .map(|a| {
-                    json!({
+                    let mut entry = json!({
                         "id": a.id,
                         "provider": a.provider.to_string(),
                         "email": a.email,
                         "authenticated": a.access_token.is_some() || a.icloud_password.is_some(),
-                    })
+                    });
+                    if a.read_only {
+                        entry["read_only"] = json!(true);
+                    }
+                    if let Some(tenant) = &a.tenant {
+                        entry["tenant"] = json!(tenant);
+                    }
+                    entry
                 })
                 .collect();
 
@@ -160,6 +69,7 @@ async fn do_call(name: &str, args: Value, state: &Arc<AppState>) -> anyhow::Resu
                 .ok_or_else(|| anyhow::anyhow!("client_id is required"))?
                 .to_string();
             let client_secret = args["client_secret"].as_str().map(|s| s.to_string());
+            let access = access_options(&args, &provider)?;
 
             let result = oauth::start_oauth(
                 state.clone(),
@@ -167,6 +77,7 @@ async fn do_call(name: &str, args: Value, state: &Arc<AppState>) -> anyhow::Resu
                 account_id,
                 client_id,
                 client_secret,
+                access,
             )
             .await?;
 
@@ -205,6 +116,8 @@ async fn do_call(name: &str, args: Value, state: &Arc<AppState>) -> anyhow::Resu
                 refresh_token: None,
                 expires_at: None,
                 icloud_password: Some(app_password),
+                read_only: false,
+                tenant: None,
             };
 
             state.upsert_account(account).await?;
@@ -315,6 +228,10 @@ async fn do_call(name: &str, args: Value, state: &Arc<AppState>) -> anyhow::Resu
             }))
         }
 
+        "list_attachments" => list_attachments(&args, state).await,
+
+        "download_attachment" => download_attachment(&args, state).await,
+
         "send_message" => {
             let account_id = args["account_id"].as_str().unwrap_or("");
             let to = args["to"].as_str().unwrap_or("");
@@ -326,6 +243,12 @@ async fn do_call(name: &str, args: Value, state: &Arc<AppState>) -> anyhow::Resu
                 .get_account(account_id)
                 .await?
                 .ok_or_else(|| anyhow::anyhow!("account '{}' not found", account_id))?;
+            if account.read_only {
+                anyhow::bail!(
+                    "account '{}' is read-only; sending is not allowed",
+                    account_id
+                );
+            }
 
             let msg_id = match account.provider {
                 Provider::Gmail => {
@@ -405,4 +328,100 @@ async fn do_call(name: &str, args: Value, state: &Arc<AppState>) -> anyhow::Resu
 
         _ => anyhow::bail!("unknown tool: {name}"),
     }
+}
+
+/// A mistyped option must fail instead of silently granting write access.
+fn access_options(args: &Value, provider: &Provider) -> anyhow::Result<oauth::AccessOptions> {
+    let read_only = match &args["read_only"] {
+        Value::Null => false,
+        Value::Bool(value) => *value,
+        _ => anyhow::bail!("read_only must be a boolean"),
+    };
+    let tenant = match &args["tenant"] {
+        Value::Null => None,
+        Value::String(value) => Some(value.clone()),
+        _ => anyhow::bail!("tenant must be a string"),
+    };
+    if let Some(tenant) = &tenant {
+        if *provider != Provider::Outlook {
+            anyhow::bail!("tenant only applies to outlook");
+        }
+        policy::validate_tenant(tenant)?;
+    }
+    Ok(oauth::AccessOptions { read_only, tenant })
+}
+
+fn required<'a>(args: &'a Value, key: &str) -> anyhow::Result<&'a str> {
+    args[key]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow::anyhow!("{key} is required"))
+}
+
+async fn attachment_account(account_id: &str, state: &Arc<AppState>) -> anyhow::Result<Account> {
+    let account = state
+        .get_account(account_id)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("account '{}' not found", account_id))?;
+    if account.provider == Provider::ICloud {
+        anyhow::bail!("attachments are not supported for iCloud accounts");
+    }
+    Ok(account)
+}
+
+async fn list_attachments(args: &Value, state: &Arc<AppState>) -> anyhow::Result<Value> {
+    let account_id = required(args, "account_id")?;
+    let message_id = required(args, "message_id")?;
+
+    let found = match attachment_account(account_id, state).await?.provider {
+        Provider::Gmail => {
+            gmail::GmailClient::new(state, account_id)
+                .await?
+                .list_attachments(message_id)
+                .await?
+        }
+        Provider::Outlook => {
+            outlook::OutlookClient::new(state, account_id)
+                .await?
+                .list_attachments(message_id)
+                .await?
+        }
+        Provider::ICloud => unreachable!("rejected by attachment_account"),
+    };
+
+    text_result(&json!({ "attachments": found }))
+}
+
+async fn download_attachment(args: &Value, state: &Arc<AppState>) -> anyhow::Result<Value> {
+    let account_id = required(args, "account_id")?;
+    let message_id = required(args, "message_id")?;
+    let attachment_id = required(args, "attachment_id")?;
+    let directory = Path::new(required(args, "directory")?);
+    let limit = attachments::size_limit(args["max_bytes"].as_u64());
+    let provider = attachment_account(account_id, state).await?.provider;
+    attachments::check_directory(directory)?;
+
+    let saved = match provider {
+        Provider::Gmail => {
+            gmail::GmailClient::new(state, account_id)
+                .await?
+                .download_attachment(message_id, attachment_id, directory, limit)
+                .await?
+        }
+        Provider::Outlook => {
+            outlook::OutlookClient::new(state, account_id)
+                .await?
+                .download_attachment(message_id, attachment_id, directory, limit)
+                .await?
+        }
+        Provider::ICloud => unreachable!("rejected by attachment_account"),
+    };
+
+    text_result(&serde_json::to_value(saved)?)
+}
+
+fn text_result(value: &Value) -> anyhow::Result<Value> {
+    Ok(json!({
+        "content": [{ "type": "text", "text": serde_json::to_string_pretty(value)? }]
+    }))
 }

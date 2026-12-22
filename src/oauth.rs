@@ -1,4 +1,5 @@
 use crate::config::{Account, AppState, PendingAuth, Provider};
+use crate::policy;
 use anyhow::Result;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
@@ -25,16 +26,34 @@ pub struct AuthStartResult {
     pub message: String,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct AccessOptions {
+    pub read_only: bool,
+    pub tenant: Option<String>,
+}
+
 pub async fn start_oauth(
     state: Arc<AppState>,
     provider: Provider,
     account_id: String,
     client_id: String,
     client_secret: Option<String>,
+    access: AccessOptions,
 ) -> Result<AuthStartResult> {
     match provider {
-        Provider::Outlook => start_device_code(state, account_id, client_id, client_secret).await,
-        Provider::Gmail => start_pkce(state, account_id, client_id, client_secret).await,
+        Provider::Outlook => {
+            start_device_code(state, account_id, client_id, client_secret, access).await
+        }
+        Provider::Gmail => {
+            start_pkce(
+                state,
+                account_id,
+                client_id,
+                client_secret,
+                access.read_only,
+            )
+            .await
+        }
         Provider::ICloud => anyhow::bail!("iCloud uses app passwords, not OAuth"),
     }
 }
@@ -44,6 +63,7 @@ async fn start_pkce(
     account_id: String,
     client_id: String,
     client_secret: Option<String>,
+    read_only: bool,
 ) -> Result<AuthStartResult> {
     let code_verifier = random_string(64);
     let code_challenge = pkce_challenge(&code_verifier);
@@ -52,7 +72,7 @@ async fn start_pkce(
     let port = listener.local_addr()?.port();
     let redirect_uri = format!("http://127.0.0.1:{}/callback", port);
 
-    let scope = "https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/userinfo.email";
+    let scope = policy::scope(&Provider::Gmail, read_only);
 
     let auth_url = format!(
         "https://accounts.google.com/o/oauth2/v2/auth?client_id={}&redirect_uri={}&response_type=code&scope={}&code_challenge={}&code_challenge_method=S256&access_type=offline&prompt=consent",
@@ -73,6 +93,7 @@ async fn start_pkce(
                 provider: Provider::Gmail,
                 client_id,
                 client_secret,
+                read_only,
             },
         );
     }
@@ -111,15 +132,12 @@ async fn start_device_code(
     account_id: String,
     client_id: String,
     client_secret: Option<String>,
+    access: AccessOptions,
 ) -> Result<AuthStartResult> {
-    let scope = "https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send https://graph.microsoft.com/User.Read offline_access";
-
+    let (url, form) =
+        policy::device_code_request(access.tenant.as_deref(), &client_id, access.read_only);
     let client = reqwest::Client::new();
-    let resp = client
-        .post("https://login.microsoftonline.com/consumers/oauth2/v2.0/devicecode")
-        .form(&[("client_id", client_id.as_str()), ("scope", scope)])
-        .send()
-        .await?;
+    let resp = client.post(url).form(&form).send().await?;
 
     if !resp.status().is_success() {
         let body = resp.text().await?;
@@ -151,9 +169,12 @@ async fn start_device_code(
             account_id_clone,
             client_id_clone,
             client_secret_clone,
-            device_code,
-            interval,
-            expires_in,
+            DeviceCode {
+                code: device_code,
+                interval,
+                expires_in,
+            },
+            access,
         )
         .await
         {
@@ -170,21 +191,26 @@ async fn start_device_code(
     })
 }
 
+struct DeviceCode {
+    code: String,
+    interval: u64,
+    expires_in: u64,
+}
+
 async fn poll_device_code(
     state: Arc<AppState>,
     account_id: String,
     client_id: String,
     client_secret: Option<String>,
-    device_code: String,
-    interval: u64,
-    expires_in: u64,
+    device: DeviceCode,
+    access: AccessOptions,
 ) -> Result<()> {
-    let token_url = "https://login.microsoftonline.com/consumers/oauth2/v2.0/token";
+    let token_url = policy::token_url(&Provider::Outlook, access.tenant.as_deref())?;
     let client = reqwest::Client::new();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(expires_in);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(device.expires_in);
 
     loop {
-        tokio::time::sleep(std::time::Duration::from_secs(interval.max(5))).await;
+        tokio::time::sleep(std::time::Duration::from_secs(device.interval.max(5))).await;
 
         if std::time::Instant::now() > deadline {
             eprintln!("Device code expired for account '{account_id}'");
@@ -194,13 +220,13 @@ async fn poll_device_code(
         let mut params: Vec<(&str, &str)> = vec![
             ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
             ("client_id", &client_id),
-            ("device_code", &device_code),
+            ("device_code", &device.code),
         ];
         if let Some(ref secret) = client_secret {
             params.push(("client_secret", secret));
         }
 
-        let resp = client.post(token_url).form(&params).send().await?;
+        let resp = client.post(&token_url).form(&params).send().await?;
 
         if resp.status().is_success() {
             let token: TokenResponse = resp.json().await?;
@@ -219,6 +245,8 @@ async fn poll_device_code(
                 refresh_token: token.refresh_token,
                 expires_at: Some(expires_at),
                 icloud_password: None,
+                read_only: access.read_only,
+                tenant: access.tenant.clone(),
             };
             state.upsert_account(account).await?;
             eprintln!("Device code auth complete for account '{account_id}'");
@@ -316,6 +344,8 @@ async fn handle_oauth_callback(
         refresh_token: token.refresh_token,
         expires_at: Some(expires_at),
         icloud_password: None,
+        read_only: pending.read_only,
+        tenant: None,
     };
 
     state.upsert_account(account).await?;
@@ -339,11 +369,8 @@ async fn exchange_code(
     redirect_uri: &str,
     code_verifier: &str,
 ) -> Result<TokenResponse> {
-    let token_url = match provider {
-        Provider::Gmail => "https://oauth2.googleapis.com/token",
-        Provider::Outlook => "https://login.microsoftonline.com/consumers/oauth2/v2.0/token",
-        Provider::ICloud => unreachable!(),
-    };
+    // Only Gmail reaches this flow, so there is no tenant to carry.
+    let token_url = policy::token_url(provider, None)?;
 
     let mut params: Vec<(&str, &str)> = vec![
         ("grant_type", "authorization_code"),
@@ -369,26 +396,7 @@ async fn exchange_code(
 }
 
 pub async fn refresh_token(account: &mut Account) -> Result<()> {
-    let refresh_tok = account
-        .refresh_token
-        .clone()
-        .ok_or_else(|| anyhow::anyhow!("no refresh token for account '{}'", account.id))?;
-
-    let token_url = match account.provider {
-        Provider::Gmail => "https://oauth2.googleapis.com/token",
-        Provider::Outlook => "https://login.microsoftonline.com/consumers/oauth2/v2.0/token",
-        Provider::ICloud => anyhow::bail!("iCloud does not use OAuth tokens"),
-    };
-
-    let mut params: Vec<(&str, &str)> = vec![
-        ("grant_type", "refresh_token"),
-        ("client_id", account.client_id.as_str()),
-        ("refresh_token", refresh_tok.as_str()),
-    ];
-
-    if let Some(ref secret) = account.client_secret {
-        params.push(("client_secret", secret.as_str()));
-    }
+    let (token_url, params) = policy::refresh_request(account)?;
 
     let client = reqwest::Client::new();
     let resp = client.post(token_url).form(&params).send().await?;

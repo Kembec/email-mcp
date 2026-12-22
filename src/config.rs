@@ -33,6 +33,12 @@ pub struct Account {
     pub refresh_token: Option<String>,
     pub expires_at: Option<i64>,
     pub icloud_password: Option<String>,
+    /// Chosen at auth time; accounts saved before it existed have full access.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
+    /// Microsoft tenant; absent means consumers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tenant: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -47,6 +53,7 @@ pub struct PendingAuth {
     pub provider: Provider,
     pub client_id: String,
     pub client_secret: Option<String>,
+    pub read_only: bool,
 }
 
 pub struct AppState {

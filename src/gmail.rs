@@ -8,7 +8,8 @@ use std::sync::Arc;
 
 pub struct GmailClient {
     pub access_token: String,
-    http: reqwest::Client,
+    pub(crate) http: reqwest::Client,
+    pub(crate) api_base: String,
 }
 
 impl GmailClient {
@@ -33,6 +34,7 @@ impl GmailClient {
         Ok(Self {
             access_token,
             http: reqwest::Client::new(),
+            api_base: "https://gmail.googleapis.com/gmail/v1/users/me".to_string(),
         })
     }
 
