@@ -93,7 +93,8 @@ where
                 // A structure that cannot be parsed leaves the connection
                 // unusable: start over and download the message.
                 Err(_) => {
-                    mailbox = Mailbox::login_as(connect().await?, user, &credential.password).await?;
+                    mailbox =
+                        Mailbox::login_as(connect().await?, user, &credential.password).await?;
                     mailbox.examine(name).await?;
                 }
             }

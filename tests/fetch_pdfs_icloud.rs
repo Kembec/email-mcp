@@ -25,8 +25,7 @@ const ACCOUNT: &str = "someone@example.com";
 const SECRET: &str = "abcdefghijklmnop";
 const MESSAGE: &str = "From: Bank <alerts@bank.example>\r\nContent-Type: application/pdf\r\n\
     Content-Disposition: attachment; filename=\"a.pdf\"\r\n\r\n%PDF-1.7\n%%EOF\r\n";
-const PDF_PART: &str =
-    "(\"APPLICATION\" \"PDF\" (\"NAME\" \"a.pdf\") NIL NIL \"7BIT\" 100)";
+const PDF_PART: &str = "(\"APPLICATION\" \"PDF\" (\"NAME\" \"a.pdf\") NIL NIL \"7BIT\" 100)";
 const TEXT_PART: &str = "(\"TEXT\" \"PLAIN\" (\"CHARSET\" \"utf-8\") NIL NIL \"7BIT\" 10 1)";
 
 /// UID 1 has no PDF, UID 3 has a structure that does not parse.
@@ -169,7 +168,10 @@ fn summary(output: &str) -> Value {
 }
 
 fn count(commands: &[(usize, String)], prefix: &str) -> usize {
-    commands.iter().filter(|(_, c)| c.starts_with(prefix)).count()
+    commands
+        .iter()
+        .filter(|(_, c)| c.starts_with(prefix))
+        .count()
 }
 
 #[tokio::test]
@@ -301,7 +303,14 @@ fn options_of_the_other_provider_are_refused() {
         &["--query", "x", "--from", "a"],
         &["--provider", "icloud"],
         &["--provider", "icloud", "--since", "2026-3-1"],
-        &["--provider", "icloud", "--since", "2026-03-01", "--query", "x"],
+        &[
+            "--provider",
+            "icloud",
+            "--since",
+            "2026-03-01",
+            "--query",
+            "x",
+        ],
         &["--provider", "outlook", "--query", "x"],
     ] {
         assert_eq!(parse(bad), Some("usage_invalid"), "{bad:?}");
