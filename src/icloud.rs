@@ -13,6 +13,23 @@ use webpki_roots::TLS_SERVER_ROOTS;
 const IMAP_HOST: &str = "imap.mail.me.com";
 const IMAP_PORT: u16 = 993;
 
+/// TLS connection to an IMAP server, verified against the public web roots.
+pub async fn tls_connect(
+    host: &'static str,
+    port: u16,
+) -> Result<tokio_rustls::client::TlsStream<TcpStream>> {
+    let tcp = TcpStream::connect((host, port)).await?;
+
+    let mut roots = RootCertStore::empty();
+    roots.extend(TLS_SERVER_ROOTS.iter().cloned());
+    let config = ClientConfig::builder()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let connector = TlsConnector::from(Arc::new(config));
+    let server_name = ServerName::try_from(host)?;
+    Ok(connector.connect(server_name, tcp).await?)
+}
+
 pub struct ICloudClient {
     email: String,
     password: String,
@@ -27,16 +44,7 @@ impl ICloudClient {
     }
 
     async fn connect(&self) -> Result<Session<tokio_rustls::client::TlsStream<TcpStream>>> {
-        let tcp = TcpStream::connect((IMAP_HOST, IMAP_PORT)).await?;
-
-        let mut roots = RootCertStore::empty();
-        roots.extend(TLS_SERVER_ROOTS.iter().cloned());
-        let config = ClientConfig::builder()
-            .with_root_certificates(roots)
-            .with_no_client_auth();
-        let connector = TlsConnector::from(Arc::new(config));
-        let server_name = ServerName::try_from(IMAP_HOST)?;
-        let tls = connector.connect(server_name, tcp).await?;
+        let tls = tls_connect(IMAP_HOST, IMAP_PORT).await?;
 
         let client = async_imap::Client::new(tls);
         let session = client

@@ -4,6 +4,7 @@ use serde_json::{json, Value};
 use std::path::Path;
 use std::sync::Arc;
 
+#[allow(unused_imports)] // the tests include this file without using it
 pub use crate::tool_schemas::list;
 
 pub async fn call(name: &str, args: Value, state: &Arc<AppState>) -> Value {

@@ -1,0 +1,178 @@
+//! Read-only Gmail access over IMAP: LOGIN, LIST, EXAMINE, UID SEARCH, UID FETCH
+//! with PEEK and LOGOUT. Nothing here can change a mailbox or send mail.
+//!
+//! Server text is never propagated: it could echo the credential.
+
+use crate::keychain::Credential;
+use async_imap::imap_proto::{AttributeValue, MailboxDatum, NameAttribute, Response, Status};
+use async_imap::Session;
+use std::fmt::Debug;
+use tokio::io::{AsyncRead, AsyncWrite};
+
+pub const IMAP_HOST: &str = "imap.gmail.com";
+pub const IMAP_PORT: u16 = 993;
+const FETCH_FAILED: &str = "fetch_failed";
+
+pub trait ImapStream: AsyncRead + AsyncWrite + Unpin + Debug + Send {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Debug + Send> ImapStream for T {}
+
+pub struct Metadata {
+    pub size: u64,
+    /// `INTERNALDATE` as sent by the server, e.g. `17-Jul-2026 02:44:25 -0700`.
+    pub internal_date: String,
+}
+
+pub struct Mailbox<S: ImapStream> {
+    session: Session<S>,
+}
+
+/// Quotes a Gmail search for `X-GM-RAW`. Non-ASCII text is refused.
+pub fn quote_query(query: &str) -> Result<String, &'static str> {
+    let printable = |b: u8| (b' '..=b'~').contains(&b);
+    if query.trim().is_empty() || !query.bytes().all(printable) {
+        return Err("query_invalid");
+    }
+    Ok(format!(
+        "\"{}\"",
+        query.replace('\\', "\\\\").replace('"', "\\\"")
+    ))
+}
+
+impl<S: ImapStream> Mailbox<S> {
+    pub async fn login(stream: S, credential: &Credential) -> Result<Self, &'static str> {
+        let session = async_imap::Client::new(stream)
+            .login(&credential.account, &credential.password)
+            .await
+            .map_err(|_| "login_failed")?;
+        Ok(Self { session })
+    }
+
+    /// Sends one command and hands every untagged response to `on_data`. The
+    /// library's own readers treat a tagged `NO` or `BAD` as an empty result.
+    async fn command(
+        &mut self,
+        command: &str,
+        failure: &'static str,
+        mut on_data: impl FnMut(&Response<'_>),
+    ) -> Result<(), &'static str> {
+        let id = self
+            .session
+            .run_command(command)
+            .await
+            .map_err(|_| failure)?;
+        loop {
+            let data = match self.session.read_response().await {
+                Some(Ok(data)) => data,
+                _ => return Err(failure),
+            };
+            match data.parsed() {
+                Response::Done { tag, status, .. } if *tag == id => {
+                    return match status {
+                        Status::Ok => Ok(()),
+                        _ => Err(failure),
+                    };
+                }
+                other => on_data(other),
+            }
+        }
+    }
+
+    /// Opens the mailbox flagged `\All` (its name is localized), else `INBOX`,
+    /// without write access.
+    pub async fn open(&mut self) -> Result<(), &'static str> {
+        const MISSING: &str = "mailbox_missing";
+        let mut all = None;
+        self.command("LIST \"\" \"*\"", MISSING, |response| {
+            if let Response::MailboxData(MailboxDatum::List {
+                name_attributes,
+                name,
+                ..
+            }) = response
+            {
+                if name_attributes.contains(&NameAttribute::All) {
+                    all = Some(name.to_string());
+                }
+            }
+        })
+        .await?;
+        let name = all.unwrap_or_else(|| "INBOX".to_string());
+        if name.contains(['\r', '\n', '\0']) {
+            return Err(MISSING);
+        }
+        // The parsed name keeps the escapes of the quoted string it came in.
+        let command = format!("EXAMINE \"{name}\"");
+        self.command(&command, MISSING, |_| {}).await
+    }
+
+    /// Matching UIDs, newest first.
+    pub async fn search(&mut self, quoted_query: &str) -> Result<Vec<u32>, &'static str> {
+        let mut uids = Vec::new();
+        let command = format!("UID SEARCH X-GM-RAW {quoted_query}");
+        self.command(&command, "query_invalid", |response| {
+            if let Response::MailboxData(MailboxDatum::Search(found)) = response {
+                uids.extend_from_slice(found);
+            }
+        })
+        .await?;
+        uids.sort_unstable_by(|a, b| b.cmp(a));
+        uids.dedup();
+        Ok(uids)
+    }
+
+    pub async fn metadata(&mut self, uid: u32) -> Result<Metadata, &'static str> {
+        let command =
+            format!("UID FETCH {uid} (RFC822.SIZE INTERNALDATE BODY.PEEK[HEADER.FIELDS (DATE)])");
+        let (mut size, mut date) = (None, None);
+        self.command(&command, FETCH_FAILED, |response| {
+            for value in attributes_of(response, uid) {
+                match value {
+                    AttributeValue::Rfc822Size(bytes) => size = Some(u64::from(*bytes)),
+                    AttributeValue::InternalDate(text) => date = Some(text.to_string()),
+                    _ => {}
+                }
+            }
+        })
+        .await?;
+        Ok(Metadata {
+            size: size.ok_or(FETCH_FAILED)?,
+            internal_date: date.unwrap_or_default(),
+        })
+    }
+
+    pub async fn message(&mut self, uid: u32) -> Result<Vec<u8>, &'static str> {
+        let command = format!("UID FETCH {uid} BODY.PEEK[]");
+        let mut raw = None;
+        self.command(&command, FETCH_FAILED, |response| {
+            for value in attributes_of(response, uid) {
+                if let AttributeValue::BodySection {
+                    section: None,
+                    data: Some(data),
+                    ..
+                } = value
+                {
+                    raw = Some(data.to_vec());
+                }
+            }
+        })
+        .await?;
+        raw.ok_or(FETCH_FAILED)
+    }
+
+    pub async fn logout(mut self) {
+        let _ = self.session.logout().await;
+    }
+}
+
+/// The attributes of a `FETCH` response for `uid`; others are unsolicited.
+fn attributes_of<'r, 'a>(response: &'r Response<'a>, uid: u32) -> &'r [AttributeValue<'a>] {
+    match response {
+        Response::Fetch(_, values)
+            if values
+                .iter()
+                .any(|v| matches!(v, AttributeValue::Uid(found) if *found == uid)) =>
+        {
+            values
+        }
+        _ => &[],
+    }
+}
