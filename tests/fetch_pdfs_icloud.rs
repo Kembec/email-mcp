@@ -141,6 +141,7 @@ async fn run_as(account: &str, out: &Path, server: Server, max: usize) -> Outcom
     let since = chrono::NaiveDate::from_ymd_opt(2026, 3, 1).unwrap();
     let options = fetch_pdfs::Options {
         service: "svc".to_string(),
+        login: None,
         source: fetch_pdfs::Source::ICloud {
             since,
             from: Vec::new(),

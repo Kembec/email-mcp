@@ -201,6 +201,7 @@ email-mcp fetch-pdfs --provider icloud --keychain-service my-icloud --since 2026
 
 - iCloud takes `--since YYYY-MM-DD` (required) and `--from <text>` (optional, repeatable up to 20, ASCII only; any of them matches) instead of `--query`. Mixing them across providers is `usage_invalid`.
 - For `icloud.com`, `me.com` and `mac.com` addresses, login tries the part before the `@` first, then the full address once on a new connection. An address on your own domain is only tried in full.
+- `--login <name>` signs in with that name instead of the account of the keychain entry: with a mailbox on your own domain, Apple may expect the address of the Apple Account.
 - Every mailbox is read except junk, trash, drafts, sent and unselectable ones. `--max` counts across all of them, newest first inside each. A mailbox that cannot be read is counted in `mailboxes_failed` in the summary; if none opens the error is `mailbox_missing`.
 - Messages whose structure shows no PDF, `.pdf` name or attached message are not downloaded.
 

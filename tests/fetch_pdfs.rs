@@ -153,6 +153,7 @@ async fn run(
     let credential = keychain::load("svc", &security(false)).ok().unwrap();
     let options = fetch_pdfs::Options {
         service: "svc".to_string(),
+        login: None,
         source: fetch_pdfs::Source::Gmail {
             query: "from:\"a\\b\" has:attachment".to_string(),
         },
@@ -263,6 +264,23 @@ async fn hostile_names_stay_inside_and_fake_pdfs_are_not_saved() {
     let lines = lines(&output);
     assert_eq!(lines[1]["status"], "not_pdf");
     assert_eq!(lines[2]["skipped"], 1);
+}
+
+#[tokio::test]
+async fn a_pdf_whose_header_comes_after_a_few_bytes_is_saved_unchanged() {
+    let out = temp("late-header");
+    let late = format!("\u{feff}\n{PDF}");
+    let too_late = format!("{}{PDF}", "x".repeat(1024));
+    let message = mail(&[
+        ("application/pdf", "late.pdf", &late),
+        ("application/pdf", "too-late.pdf", &too_late),
+    ]);
+    let (result, output, _) = run(&out, &message, Fault::None, false).await;
+    assert_eq!(result, Ok(()));
+    let lines = lines(&output);
+    assert_eq!(lines[0]["status"], "saved");
+    assert_eq!(lines[0]["bytes"], late.len());
+    assert_eq!(lines[1]["status"], "not_pdf");
 }
 
 #[tokio::test]
