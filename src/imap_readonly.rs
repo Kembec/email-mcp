@@ -1,10 +1,12 @@
-//! Read-only Gmail access over IMAP: LOGIN, LIST, EXAMINE, UID SEARCH, UID FETCH
+//! Read-only Gmail and iCloud access over IMAP: LOGIN, LIST, EXAMINE, UID SEARCH, UID FETCH
 //! with PEEK and LOGOUT. Nothing here can change a mailbox or send mail.
 //!
 //! Server text is never propagated: it could echo the credential.
 
 use crate::keychain::Credential;
-use async_imap::imap_proto::{AttributeValue, MailboxDatum, NameAttribute, Response, Status};
+use async_imap::imap_proto::{
+    AttributeValue, BodyStructure, MailboxDatum, NameAttribute, Response, Status,
+};
 use async_imap::Session;
 use std::fmt::Debug;
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -40,8 +42,12 @@ pub fn quote_query(query: &str) -> Result<String, &'static str> {
 
 impl<S: ImapStream> Mailbox<S> {
     pub async fn login(stream: S, credential: &Credential) -> Result<Self, &'static str> {
+        Self::login_as(stream, &credential.account, &credential.password).await
+    }
+
+    pub async fn login_as(stream: S, user: &str, password: &str) -> Result<Self, &'static str> {
         let session = async_imap::Client::new(stream)
-            .login(&credential.account, &credential.password)
+            .login(user, password)
             .await
             .map_err(|_| "login_failed")?;
         Ok(Self { session })
@@ -104,10 +110,55 @@ impl<S: ImapStream> Mailbox<S> {
         self.command(&command, MISSING, |_| {}).await
     }
 
-    /// Matching UIDs, newest first.
+    /// Names of the mailboxes that can be opened and are not junk, trash,
+    /// drafts or sent mail, as the server wrote them.
+    pub async fn received_mailboxes(&mut self) -> Result<Vec<String>, &'static str> {
+        let mut names = Vec::new();
+        self.command("LIST \"\" \"*\"", "mailbox_missing", |response| {
+            if let Response::MailboxData(MailboxDatum::List {
+                name_attributes,
+                name,
+                ..
+            }) = response
+            {
+                let excluded = name_attributes.iter().any(|attribute| {
+                    matches!(
+                        attribute,
+                        NameAttribute::NoSelect
+                            | NameAttribute::Junk
+                            | NameAttribute::Trash
+                            | NameAttribute::Drafts
+                            | NameAttribute::Sent
+                    )
+                });
+                if !excluded {
+                    names.push(name.to_string());
+                }
+            }
+        })
+        .await?;
+        Ok(names)
+    }
+
+    /// Opens a listed mailbox without write access.
+    pub async fn examine(&mut self, name: &str) -> Result<(), &'static str> {
+        const MISSING: &str = "mailbox_missing";
+        if name.contains(['\r', '\n', '\0']) {
+            return Err(MISSING);
+        }
+        let command = format!("EXAMINE \"{}\"", escaped_name(name));
+        self.command(&command, MISSING, |_| {}).await
+    }
+
+    /// Matching Gmail UIDs, newest first.
     pub async fn search(&mut self, quoted_query: &str) -> Result<Vec<u32>, &'static str> {
+        self.search_by(&format!("X-GM-RAW {quoted_query}")).await
+    }
+
+    /// Matching UIDs for IMAP search criteria, newest first.
+    pub async fn search_by(&mut self, criteria: &str) -> Result<Vec<u32>, &'static str> {
         let mut uids = Vec::new();
-        let command = format!("UID SEARCH X-GM-RAW {quoted_query}");
+        let command = format!("UID SEARCH {criteria}");
         self.command(&command, "query_invalid", |response| {
             if let Response::MailboxData(MailboxDatum::Search(found)) = response {
                 uids.extend_from_slice(found);
@@ -117,6 +168,26 @@ impl<S: ImapStream> Mailbox<S> {
         uids.sort_unstable_by(|a, b| b.cmp(a));
         uids.dedup();
         Ok(uids)
+    }
+
+    /// What `judge` says of the message's `BODYSTRUCTURE`; `None` when the
+    /// server sent none. After an error the connection may be unusable.
+    pub async fn inspect(
+        &mut self,
+        uid: u32,
+        judge: fn(&BodyStructure<'_>) -> bool,
+    ) -> Result<Option<bool>, &'static str> {
+        let command = format!("UID FETCH {uid} (BODYSTRUCTURE)");
+        let mut verdict = None;
+        self.command(&command, FETCH_FAILED, |response| {
+            for value in attributes_of(response, uid) {
+                if let AttributeValue::BodyStructure(structure) = value {
+                    verdict = Some(judge(structure));
+                }
+            }
+        })
+        .await?;
+        Ok(verdict)
     }
 
     pub async fn metadata(&mut self, uid: u32) -> Result<Metadata, &'static str> {
@@ -161,6 +232,24 @@ impl<S: ImapStream> Mailbox<S> {
     pub async fn logout(mut self) {
         let _ = self.session.logout().await;
     }
+}
+
+/// A name from a quoted string keeps its escapes; one sent as a literal does
+/// not. Existing escapes are kept and bare quotes or backslashes get one.
+fn escaped_name(name: &str) -> String {
+    let mut escaped = String::with_capacity(name.len());
+    let mut chars = name.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                escaped.push('\\');
+                escaped.push(chars.next_if(|n| matches!(n, '"' | '\\')).unwrap_or('\\'));
+            }
+            '"' => escaped.push_str("\\\""),
+            other => escaped.push(other),
+        }
+    }
+    escaped
 }
 
 /// The attributes of a `FETCH` response for `uid`; others are unsolicited.

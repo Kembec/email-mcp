@@ -1,7 +1,8 @@
-//! `email-mcp fetch-pdfs`: saves the PDF attachments matched by a Gmail search.
+//! `email-mcp fetch-pdfs`: saves the PDF attachments matched by a mail search.
 
 use crate::attachments::{self, MAX_ATTACHMENT_BYTES};
-use crate::gmail_imap::{self, ImapStream, Mailbox};
+use crate::icloud_mail;
+use crate::imap_readonly::{self, ImapStream, Mailbox};
 use crate::keychain::{self, Credential};
 use crate::pdf_parts::{self, Candidate};
 use serde_json::json;
@@ -11,27 +12,40 @@ use std::path::{Path, PathBuf};
 
 const DEFAULT_MAX: usize = 50;
 const MAX_MESSAGES: usize = 200;
+const MAX_SENDERS: usize = 20;
 const MAX_MESSAGE_BYTES: u64 = 35 * 1024 * 1024;
+
+/// Which account is read and how its messages are chosen.
+pub enum Source {
+    Gmail {
+        query: String,
+    },
+    ICloud {
+        since: chrono::NaiveDate,
+        from: Vec<String>,
+    },
+}
 
 pub struct Options {
     pub service: String,
-    pub query: String,
+    pub source: Source,
     pub out: PathBuf,
     pub max: usize,
     pub list_only: bool,
 }
 
 #[derive(Default)]
-struct Totals {
-    saved: u64,
-    already_saved: u64,
-    skipped: u64,
+pub struct Totals {
+    pub saved: u64,
+    pub already_saved: u64,
+    pub skipped: u64,
 }
 
 pub fn parse_args(args: &[String]) -> Result<Options, &'static str> {
     const USAGE: &str = "usage_invalid";
     let (mut service, mut query, mut out) = (None, None, None);
     let (mut max, mut list_only) = (DEFAULT_MAX, false);
+    let (mut provider, mut since, mut from) = (None, None, Vec::new());
     let mut rest = args.iter();
     while let Some(flag) = rest.next() {
         if flag == "--list" {
@@ -42,14 +56,27 @@ pub fn parse_args(args: &[String]) -> Result<Options, &'static str> {
         match flag.as_str() {
             "--keychain-service" => service = Some(value.clone()),
             "--query" => query = Some(value.clone()),
+            "--provider" => provider = Some(value.as_str()),
+            "--since" => since = Some(parse_day(value).ok_or(USAGE)?),
+            "--from" => from.push(value.clone()),
             "--out" => out = Some(PathBuf::from(value)),
             "--max" => max = value.parse().map_err(|_| USAGE)?,
             _ => return Err(USAGE),
         }
     }
+    let source = match provider.unwrap_or("gmail") {
+        "gmail" if since.is_none() && from.is_empty() => Source::Gmail {
+            query: query.ok_or(USAGE)?,
+        },
+        "icloud" if query.is_none() && from.len() <= MAX_SENDERS => Source::ICloud {
+            since: since.ok_or(USAGE)?,
+            from,
+        },
+        _ => return Err(USAGE),
+    };
     let options = Options {
         service: service.ok_or(USAGE)?,
-        query: query.ok_or(USAGE)?,
+        source,
         out: out.ok_or(USAGE)?,
         max,
         list_only,
@@ -63,62 +90,47 @@ pub fn parse_args(args: &[String]) -> Result<Options, &'static str> {
 
 pub async fn main(args: &[String]) -> Result<(), &'static str> {
     let options = parse_args(args)?;
-    gmail_imap::quote_query(&options.query)?;
-    let credential = keychain::load(&options.service, &keychain::SystemSecurity)?;
-    let stream = crate::icloud::tls_connect(gmail_imap::IMAP_HOST, gmail_imap::IMAP_PORT)
-        .await
-        .map_err(|_| "connection_failed")?;
-    run(stream, &credential, &options, &mut std::io::stdout()).await
+    let mut stdout = std::io::stdout();
+    match &options.source {
+        Source::Gmail { query } => {
+            imap_readonly::quote_query(query)?;
+            let credential = keychain::load(&options.service, &keychain::SystemSecurity)?;
+            let stream = connect(imap_readonly::IMAP_HOST, imap_readonly::IMAP_PORT).await?;
+            run(stream, &credential, &options, &mut stdout).await
+        }
+        Source::ICloud { since, from } => {
+            let criteria = icloud_mail::criteria(*since, from)?;
+            let credential = keychain::load(&options.service, &keychain::SystemSecurity)?;
+            let open = || connect(icloud_mail::IMAP_HOST, icloud_mail::IMAP_PORT);
+            icloud_mail::run(open, &credential, &criteria, &options, &mut stdout).await
+        }
+    }
 }
 
+async fn connect(host: &'static str, port: u16) -> Result<impl ImapStream, &'static str> {
+    crate::icloud::tls_connect(host, port)
+        .await
+        .map_err(|_| "connection_failed")
+}
+
+/// The Gmail flow.
 pub async fn run<S: ImapStream>(
     stream: S,
     credential: &Credential,
     options: &Options,
     output: &mut (dyn Write + Send),
 ) -> Result<(), &'static str> {
-    let query = gmail_imap::quote_query(&options.query)?;
+    let Source::Gmail { query } = &options.source else {
+        return Err("usage_invalid");
+    };
+    let query = imap_readonly::quote_query(query)?;
     let mut mailbox = Mailbox::login(stream, credential).await?;
     mailbox.open().await?;
     let uids = mailbox.search(&query).await?;
     let mut totals = Totals::default();
 
     for &uid in uids.iter().take(options.max) {
-        let metadata = mailbox.metadata(uid).await?;
-        if metadata.size > MAX_MESSAGE_BYTES {
-            totals.skipped += 1;
-            continue;
-        }
-        let raw = mailbox.message(uid).await?;
-        let Some(mail) = pdf_parts::parse(&raw) else {
-            totals.skipped += 1;
-            continue;
-        };
-        let date = iso_date(&metadata.internal_date);
-        for candidate in &mail.candidates {
-            let digest: String = Sha256::digest(&candidate.data)
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect();
-            let file_name = target_name(&date, &digest, candidate, credential);
-            let status = store(options, &file_name, &candidate.data)?;
-            match status {
-                "saved" => totals.saved += 1,
-                "already_saved" => totals.already_saved += 1,
-                "listed" => {}
-                _ => totals.skipped += 1,
-            }
-            let line = json!({
-                "date": date,
-                "sender_domain": mail.sender_domain,
-                "file_name": file_name,
-                "bytes": candidate.data.len(),
-                "sha256": digest,
-                "encrypted": candidate.data.windows(8).any(|w| w == b"/Encrypt"),
-                "status": status,
-            });
-            writeln!(output, "{line}").map_err(|_| "output_failed")?;
-        }
+        save_message(&mut mailbox, uid, credential, options, &mut totals, output).await?;
     }
     mailbox.logout().await;
 
@@ -129,6 +141,60 @@ pub async fn run<S: ImapStream>(
         "skipped": totals.skipped,
     });
     writeln!(output, "{summary}").map_err(|_| "output_failed")
+}
+
+/// Downloads one message of the open mailbox and stores its PDF attachments.
+pub async fn save_message<S: ImapStream>(
+    mailbox: &mut Mailbox<S>,
+    uid: u32,
+    credential: &Credential,
+    options: &Options,
+    totals: &mut Totals,
+    output: &mut (dyn Write + Send),
+) -> Result<(), &'static str> {
+    let metadata = mailbox.metadata(uid).await?;
+    if metadata.size > MAX_MESSAGE_BYTES {
+        totals.skipped += 1;
+        return Ok(());
+    }
+    let raw = mailbox.message(uid).await?;
+    let Some(mail) = pdf_parts::parse(&raw) else {
+        totals.skipped += 1;
+        return Ok(());
+    };
+    let date = iso_date(&metadata.internal_date);
+    for candidate in &mail.candidates {
+        let digest: String = Sha256::digest(&candidate.data)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let file_name = target_name(&date, &digest, candidate, credential);
+        let status = store(options, &file_name, &candidate.data)?;
+        match status {
+            "saved" => totals.saved += 1,
+            "already_saved" => totals.already_saved += 1,
+            "listed" => {}
+            _ => totals.skipped += 1,
+        }
+        let line = json!({
+            "date": date,
+            "sender_domain": mail.sender_domain,
+            "file_name": file_name,
+            "bytes": candidate.data.len(),
+            "sha256": digest,
+            "encrypted": candidate.data.windows(8).any(|w| w == b"/Encrypt"),
+            "status": status,
+        });
+        writeln!(output, "{line}").map_err(|_| "output_failed")?;
+    }
+    Ok(())
+}
+
+fn parse_day(value: &str) -> Option<chrono::NaiveDate> {
+    let shaped = value.len() == 10 && value.bytes().all(|b| b.is_ascii_digit() || b == b'-');
+    shaped
+        .then(|| chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d").ok())
+        .flatten()
 }
 
 fn iso_date(internal_date: &str) -> String {

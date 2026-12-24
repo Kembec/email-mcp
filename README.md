@@ -193,6 +193,17 @@ security add-generic-password -s my-mail -a you@example.com -w
 email-mcp fetch-pdfs --keychain-service my-mail --query 'has:attachment filename:pdf newer_than:40d' --out /absolute/dir
 ```
 
+For iCloud Mail (`--provider icloud`; the default is `gmail`), store the full address as the account with an app-specific password:
+
+```bash
+email-mcp fetch-pdfs --provider icloud --keychain-service my-icloud --since 2026-11-01 --from bank.example --out /absolute/dir
+```
+
+- iCloud takes `--since YYYY-MM-DD` (required) and `--from <text>` (optional, repeatable up to 20, ASCII only; any of them matches) instead of `--query`. Mixing them across providers is `usage_invalid`.
+- Login tries the part before the `@` first, then the full address once on a new connection.
+- Every mailbox is read except junk, trash, drafts, sent and unselectable ones. `--max` counts across all of them, newest first inside each. A mailbox that cannot be read is counted in `mailboxes_failed` in the summary; if none opens the error is `mailbox_missing`.
+- Messages whose structure shows no PDF, `.pdf` name or attached message are not downloaded.
+
 - `--query` uses Gmail search syntax, ASCII only. `--max` limits the newest messages read (default 50, at most 200). `--list` writes nothing.
 - The mailbox is opened with `EXAMINE` and bodies are read with `BODY.PEEK[]`: nothing is marked, moved, deleted or sent.
 - Only attachments whose content is a PDF are saved (mode `0600`, never overwritten, 25 MiB at most); messages over 35 MiB are skipped. A repeated run reports `already_saved`.

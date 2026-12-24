@@ -11,10 +11,12 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream};
 mod attachments;
 #[path = "../src/fetch_pdfs.rs"]
 mod fetch_pdfs;
-#[path = "../src/gmail_imap.rs"]
-mod gmail_imap;
 #[path = "../src/icloud.rs"]
 mod icloud;
+#[path = "../src/icloud_mail.rs"]
+mod icloud_mail;
+#[path = "../src/imap_readonly.rs"]
+mod imap_readonly;
 #[path = "../src/keychain.rs"]
 mod keychain;
 #[path = "../src/pdf_parts.rs"]
@@ -151,7 +153,9 @@ async fn run(
     let credential = keychain::load("svc", &security(false)).ok().unwrap();
     let options = fetch_pdfs::Options {
         service: "svc".to_string(),
-        query: "from:\"a\\b\" has:attachment".to_string(),
+        source: fetch_pdfs::Source::Gmail {
+            query: "from:\"a\\b\" has:attachment".to_string(),
+        },
         out: out.to_path_buf(),
         max: 50,
         list_only,
@@ -206,11 +210,11 @@ fn bad_service_names_and_missing_entries_are_refused() {
 #[test]
 fn queries_are_quoted_and_line_breaks_or_non_ascii_refused() {
     assert_eq!(
-        gmail_imap::quote_query("a\"b\\c").unwrap(),
+        imap_readonly::quote_query("a\"b\\c").unwrap(),
         "\"a\\\"b\\\\c\""
     );
     for bad in ["a\r\nb", "a\0b", "estado de cuentá", ""] {
-        assert_eq!(gmail_imap::quote_query(bad), Err("query_invalid"));
+        assert_eq!(imap_readonly::quote_query(bad), Err("query_invalid"));
     }
 }
 
