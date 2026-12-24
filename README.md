@@ -184,6 +184,21 @@ It returns the `path`, `bytes` and `sha256` of the file, never its content.
 - Outlook can download file attachments only (not attached messages or cloud links).
 - iCloud attachments are not supported.
 
+## Fetching PDF attachments from the command line (Gmail)
+
+For unattended runs on macOS, without OAuth. Store a Google [app password](https://myaccount.google.com/apppasswords) in the login keychain (`security` prompts for it):
+
+```bash
+security add-generic-password -s my-mail -a you@example.com -w
+email-mcp fetch-pdfs --keychain-service my-mail --query 'has:attachment filename:pdf newer_than:40d' --out /absolute/dir
+```
+
+- `--query` uses Gmail search syntax, ASCII only. `--max` limits the newest messages read (default 50, at most 200). `--list` writes nothing.
+- The mailbox is opened with `EXAMINE` and bodies are read with `BODY.PEEK[]`: nothing is marked, moved, deleted or sent.
+- Only attachments whose content is a PDF are saved (mode `0600`, never overwritten, 25 MiB at most); messages over 35 MiB are skipped. A repeated run reports `already_saved`.
+- Output is one JSON line per attachment (`date`, `sender_domain`, `file_name`, `bytes`, `sha256`, `encrypted`, `status`) and a summary line (`messages_matched`, `saved`, `already_saved`, `skipped`).
+- Errors exit non-zero with `error: <code>`: `keychain_entry_missing`, `login_failed`, `mailbox_missing`, `query_invalid`, among others.
+
 ## Tools
 
 | Tool | Description |

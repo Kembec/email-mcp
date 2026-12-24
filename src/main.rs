@@ -5,13 +5,17 @@ use tokio::task::JoinSet;
 
 mod attachments;
 mod config;
+mod fetch_pdfs;
 mod gmail;
 mod gmail_attachments;
+mod gmail_imap;
 mod icloud;
+mod keychain;
 mod mcp;
 mod oauth;
 mod outlook;
 mod outlook_attachments;
+mod pdf_parts;
 mod policy;
 mod tool_schemas;
 mod tools;
@@ -21,6 +25,18 @@ pub use config::AppState;
 #[tokio::main]
 async fn main() -> Result<()> {
     let _ = rustls::crypto::ring::default_provider().install_default();
+    let args: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    if args.first().map(String::as_str) == Some("fetch-pdfs") {
+        if let Err(code) = fetch_pdfs::main(&args[1..]).await {
+            eprintln!("error: {code}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+
     eprintln!("email-mcp starting");
 
     let state = Arc::new(AppState::new()?);
