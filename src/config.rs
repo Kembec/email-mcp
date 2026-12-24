@@ -46,6 +46,7 @@ struct AccountsFile {
     accounts: Vec<Account>,
 }
 
+#[allow(dead_code)] // the tests include this file by path and use only a part of it
 pub struct PendingAuth {
     pub account_id: String,
     pub code_verifier: String,
@@ -67,6 +68,7 @@ pub struct AppState {
 }
 
 impl AppState {
+    #[allow(dead_code)]
     pub fn new() -> Result<Self> {
         let config_dir = if let Ok(dir) = std::env::var("EMAIL_MCP_CONFIG_DIR") {
             PathBuf::from(dir)

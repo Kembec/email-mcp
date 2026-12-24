@@ -120,9 +120,8 @@ impl<S: ImapStream> Mailbox<S> {
     }
 
     pub async fn metadata(&mut self, uid: u32) -> Result<Metadata, &'static str> {
-        let command = format!(
-            "UID FETCH {uid} (RFC822.SIZE INTERNALDATE BODY.PEEK[HEADER.FIELDS (DATE)])"
-        );
+        let command =
+            format!("UID FETCH {uid} (RFC822.SIZE INTERNALDATE BODY.PEEK[HEADER.FIELDS (DATE)])");
         let (mut size, mut date) = (None, None);
         self.command(&command, FETCH_FAILED, |response| {
             for value in attributes_of(response, uid) {

@@ -2,6 +2,7 @@
 
 use serde_json::{json, Value};
 
+#[allow(dead_code)] // the tests include this file by path and do not list tools
 pub fn list() -> Value {
     json!([
         {

@@ -41,8 +41,7 @@ impl keychain::SecurityRunner for FakeSecurity {
         Ok(Some(if args.contains(&"-w") {
             b"abcd efgh ijkl mnop\n".to_vec()
         } else {
-            format!("class: \"genp\"\nattributes:\n    \"acct\"<blob>=\"{ACCOUNT}\"\n")
-                .into_bytes()
+            format!("class: \"genp\"\nattributes:\n    \"acct\"<blob>=\"{ACCOUNT}\"\n").into_bytes()
         }))
     }
 }
@@ -228,7 +227,9 @@ async fn saves_once_and_a_second_run_does_not_duplicate() {
     assert_eq!(first[0]["encrypted"], true);
     assert_eq!(first[1]["messages_matched"], 1);
     assert!(commands.contains(&"EXAMINE \"[Gmail]/Todos\"".to_string()));
-    assert!(commands.iter().any(|c| c.starts_with("UID SEARCH X-GM-RAW \"")));
+    assert!(commands
+        .iter()
+        .any(|c| c.starts_with("UID SEARCH X-GM-RAW \"")));
     for text in ["private subject", "alerts@", ACCOUNT, SECRET] {
         assert!(!output.contains(text));
     }
