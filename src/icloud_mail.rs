@@ -31,8 +31,20 @@ pub fn criteria(since: chrono::NaiveDate, from: &[String]) -> Result<String, &'s
     })
 }
 
-/// Signs in with the part before the `@`, as Apple asks, and once more with the
-/// whole address. Returns the name that worked.
+const APPLE_DOMAINS: [&str; 3] = ["icloud.com", "me.com", "mac.com"];
+
+/// The name Apple asks for: the part before the `@`. An address on the owner's
+/// own domain has none, because its short name can be someone else's account.
+fn short_name(address: &str) -> Option<&str> {
+    let (name, domain) = address.split_once('@')?;
+    APPLE_DOMAINS
+        .iter()
+        .any(|apple| domain.eq_ignore_ascii_case(apple))
+        .then_some(name)
+}
+
+/// Signs in with the short name when there is one, and once more with the whole
+/// address. Returns the name that worked.
 async fn sign_in<'a, S, F, Fut>(
     connect: &mut F,
     credential: &'a Credential,
@@ -43,16 +55,14 @@ where
     Fut: Future<Output = Result<S, &'static str>>,
 {
     let full = credential.account.as_str();
-    let short = full.split_once('@').map_or(full, |(name, _)| name);
-    let first = Mailbox::login_as(connect().await?, short, &credential.password).await;
-    match first {
-        Ok(mailbox) => Ok((mailbox, short)),
-        Err(_) if short != full => {
-            let mailbox = Mailbox::login_as(connect().await?, full, &credential.password).await?;
-            Ok((mailbox, full))
+    if let Some(short) = short_name(full) {
+        let first = Mailbox::login_as(connect().await?, short, &credential.password).await;
+        if let Ok(mailbox) = first {
+            return Ok((mailbox, short));
         }
-        Err(code) => Err(code),
     }
+    let mailbox = Mailbox::login_as(connect().await?, full, &credential.password).await?;
+    Ok((mailbox, full))
 }
 
 pub async fn run<S, F, Fut>(
