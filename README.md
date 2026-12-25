@@ -207,6 +207,11 @@ email-mcp fetch-pdfs --provider icloud --keychain-service my-icloud --since 2026
 - `--query` uses Gmail search syntax, ASCII only. `--max` limits the newest messages read (default 50, at most 200). `--list` writes nothing.
 - The mailbox is opened with `EXAMINE` and bodies are read with `BODY.PEEK[]`: nothing is marked, moved, deleted or sent.
 - Only attachments whose content is a PDF are saved (mode `0600`, never overwritten, 25 MiB at most); messages over 35 MiB are skipped. A repeated run reports `already_saved`.
+- `--cursor /absolute/file.json` remembers how far each search got in each mailbox (UIDVALIDITY and last UID), so the next run reads only what arrived since. Each mark is written after the message's PDFs are on disk.
+  - With a cursor, messages are read oldest first: what `--max` leaves out comes in the next run, and `unread_left` in the summary counts it.
+  - Changing the search, the account or `--out` starts over, and so does a mailbox the server renumbered. A PDF deleted from `--out` is not fetched again; remove the cursor file for that.
+  - A message that gets a Gmail label after the cursor passed it is not seen. Do not search by a label you apply later.
+  - Errors: `cursor_invalid` (damaged file or bad path), `cursor_unsupported` (the server sends no UIDVALIDITY), `cursor_write_failed`, `mailbox_changed` (renumbered during the run; run it again).
 - Output is one JSON line per attachment (`date`, `sender_domain`, `file_name`, `bytes`, `sha256`, `encrypted`, `status`) and a summary line (`messages_matched`, `saved`, `already_saved`, `skipped`).
 - Errors exit non-zero with `error: <code>`: `keychain_entry_missing`, `login_failed`, `mailbox_missing`, `query_invalid`, among others.
 

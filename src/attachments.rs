@@ -154,5 +154,6 @@ fn write_private(file: &mut std::fs::File, data: &[u8]) -> std::io::Result<()> {
     #[cfg(unix)]
     file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
     file.write_all(data)?;
-    file.flush()
+    // `fetch-pdfs --cursor` never reads the message again once its mark is written.
+    file.sync_all()
 }

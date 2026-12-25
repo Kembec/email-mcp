@@ -8,6 +8,8 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream};
 
 #[path = "../src/attachments.rs"]
 mod attachments;
+#[path = "../src/fetch_cursor.rs"]
+mod fetch_cursor;
 #[path = "../src/fetch_pdfs.rs"]
 mod fetch_pdfs;
 #[path = "../src/icloud.rs"]
@@ -146,6 +148,7 @@ async fn run(
         out: out.to_path_buf(),
         max,
         list_only: false,
+        cursor: None,
     };
     let log = Log::default();
     let mut connections = 0;

@@ -9,6 +9,8 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream};
 
 #[path = "../src/attachments.rs"]
 mod attachments;
+#[path = "../src/fetch_cursor.rs"]
+mod fetch_cursor;
 #[path = "../src/fetch_pdfs.rs"]
 mod fetch_pdfs;
 #[path = "../src/icloud.rs"]
@@ -159,6 +161,7 @@ async fn run(
         out: out.to_path_buf(),
         max: 50,
         list_only,
+        cursor: None,
     };
     let (client, server) = tokio::io::duplex(1 << 16);
     let server = tokio::spawn(serve(server, message.to_string(), fault));

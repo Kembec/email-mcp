@@ -2,6 +2,7 @@
 //! login name, the walk over its mailboxes and which messages are worth
 //! downloading. It has no `\All` mailbox and no `X-GM-RAW`.
 
+use crate::fetch_cursor::{Scope, Walk};
 use crate::fetch_pdfs::{self, Options, Totals};
 use crate::imap_readonly::{self, ImapStream, Mailbox};
 use crate::keychain::Credential;
@@ -67,6 +68,7 @@ where
     F: FnMut() -> Fut,
     Fut: Future<Output = Result<S, &'static str>>,
 {
+    let mut cursor = fetch_pdfs::open_cursor(options)?;
     let (mut mailbox, user) = sign_in(&mut connect, credential).await?;
     let names = mailbox.received_mailboxes().await?;
     let mut totals = Totals::default();
@@ -74,10 +76,10 @@ where
     let mut remaining = options.max;
 
     for name in &names {
-        if mailbox.examine(name).await.is_err() {
+        let Ok(uid_validity) = mailbox.examine(name).await else {
             failed += 1;
             continue;
-        }
+        };
         opened += 1;
         let Ok(uids) = mailbox.search_by(criteria).await else {
             failed += 1;
@@ -85,21 +87,44 @@ where
         };
         searched += 1;
         matched += uids.len();
-        for &uid in uids.iter().take(remaining) {
-            remaining -= 1;
+        let scope = Scope {
+            host: IMAP_HOST,
+            account: &credential.account,
+            mailbox: name,
+            criteria,
+            out: &options.out,
+        };
+        let mut walk = Walk::new(cursor.as_ref(), &scope, uid_validity, uids)?;
+        let batch: Vec<u32> = walk.uids.iter().copied().take(remaining).collect();
+        totals.left += walk.uids.len() - batch.len();
+        remaining -= batch.len();
+        for uid in batch {
             match mailbox.inspect(uid, may_hold_pdf).await {
-                Ok(Some(false)) => continue,
+                Ok(Some(false)) => {
+                    walk.done(fetch_pdfs::writable(&mut cursor, options), uid, true)?;
+                    continue;
+                }
                 Ok(_) => {}
                 // A structure that cannot be parsed leaves the connection
                 // unusable: start over and download the message.
                 Err(_) => {
                     mailbox =
                         Mailbox::login_as(connect().await?, user, &credential.password).await?;
-                    mailbox.examine(name).await?;
+                    if mailbox.examine(name).await? != uid_validity {
+                        return Err("mailbox_changed");
+                    }
                 }
             }
-            fetch_pdfs::save_message(&mut mailbox, uid, credential, options, &mut totals, output)
-                .await?;
+            let settled = fetch_pdfs::save_message(
+                &mut mailbox,
+                uid,
+                credential,
+                options,
+                &mut totals,
+                output,
+            )
+            .await?;
+            walk.done(fetch_pdfs::writable(&mut cursor, options), uid, settled)?;
         }
     }
     mailbox.logout().await;
@@ -110,13 +135,16 @@ where
         return Err("query_invalid");
     }
 
-    let summary = json!({
+    let mut summary = json!({
         "messages_matched": matched,
         "saved": totals.saved,
         "already_saved": totals.already_saved,
         "skipped": totals.skipped,
         "mailboxes_failed": failed,
     });
+    if cursor.is_some() {
+        summary["unread_left"] = json!(totals.left);
+    }
     writeln!(output, "{summary}").map_err(|_| "output_failed")
 }
 
