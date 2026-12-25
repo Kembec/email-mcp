@@ -9,6 +9,8 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream};
 
 #[path = "../src/attachments.rs"]
 mod attachments;
+#[path = "../src/config.rs"]
+mod config;
 #[path = "../src/fetch_cursor.rs"]
 mod fetch_cursor;
 #[path = "../src/fetch_pdfs.rs"]
@@ -21,8 +23,14 @@ mod icloud_mail;
 mod imap_readonly;
 #[path = "../src/keychain.rs"]
 mod keychain;
+#[path = "../src/outlook_login.rs"]
+mod outlook_login;
+#[path = "../src/outlook_mail.rs"]
+mod outlook_mail;
 #[path = "../src/pdf_parts.rs"]
 mod pdf_parts;
+#[path = "../src/policy.rs"]
+mod policy;
 
 const ACCOUNT: &str = "someone@example.com";
 const SECRET: &str = "abcdefghijklmnop";

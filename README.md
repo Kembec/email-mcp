@@ -205,6 +205,19 @@ email-mcp fetch-pdfs --provider icloud --keychain-service my-icloud --since 2026
 - Every mailbox is read except junk, trash, drafts, sent and unselectable ones. `--max` counts across all of them, newest first inside each. A mailbox that cannot be read is counted in `mailboxes_failed` in the summary; if none opens the error is `mailbox_missing`.
 - Messages whose structure shows no PDF, `.pdf` name or attached message are not downloaded.
 
+For a personal Outlook account (`--provider outlook`), sign in once. The command prints an address and a code, waits for the person to enter it, and keeps the renewable grant in the login keychain, never in the output:
+
+```bash
+email-mcp outlook-login --keychain-service my-outlook --account you@outlook.com --client-id <application id>
+email-mcp fetch-pdfs --provider outlook --client-id <application id> --keychain-service my-outlook --since 2026-11-01 --from bank.example --out /absolute/dir
+```
+
+- The application must be a public client open to personal accounts. It is asked for `Mail.Read`, `User.Read` and `offline_access`; a grant that could do anything else is refused (`scope_excessive`), and so is one from another account (`account_mismatch`). The only requests made to the mailbox are reads.
+- Microsoft replaces the grant on each run; the new one is saved before any mail is read. If it lapses or is withdrawn, the run ends with `login_expired`: sign in again.
+- To withdraw it, remove the application in the account's Microsoft privacy page (apps and services with access) and delete the keychain entry with `security delete-generic-password -s my-outlook`.
+- `--since` and `--from` work as for iCloud, but `--from` looks only at the sender's address. Junk, deleted, drafts and sent are left out. Mail of the last five minutes waits for the next run.
+- The cursor marks the time of arrival. A message moved into a read folder after the cursor passed its time is not seen.
+
 - `--query` uses Gmail search syntax, ASCII only. `--max` limits the newest messages read (default 50, at most 200). `--list` writes nothing.
 - The mailbox is opened with `EXAMINE` and bodies are read with `BODY.PEEK[]`: nothing is marked, moved, deleted or sent.
 - Only attachments whose content is a PDF are saved (mode `0600`, never overwritten, 25 MiB at most); messages over 35 MiB are skipped with a line that says so (`message_too_large`, or `message_unreadable`). A repeated run reports `already_saved`.

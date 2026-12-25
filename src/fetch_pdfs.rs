@@ -5,7 +5,9 @@ use crate::fetch_cursor::{Cursor, Scope, Walk};
 use crate::icloud_mail;
 use crate::imap_readonly::{self, ImapStream, Mailbox};
 use crate::keychain::{self, Credential};
-use crate::pdf_parts::{self, Candidate};
+use crate::outlook_login::{self, Endpoints};
+use crate::outlook_mail;
+use crate::pdf_parts::{self, Candidate, ParsedMail};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::io::Write;
@@ -14,7 +16,7 @@ use std::path::{Path, PathBuf};
 const DEFAULT_MAX: usize = 50;
 const MAX_MESSAGES: usize = 200;
 const MAX_SENDERS: usize = 20;
-const MAX_MESSAGE_BYTES: u64 = 35 * 1024 * 1024;
+pub const MAX_MESSAGE_BYTES: u64 = 35 * 1024 * 1024;
 
 /// Which account is read and how its messages are chosen.
 pub enum Source {
@@ -24,6 +26,11 @@ pub enum Source {
     ICloud {
         since: chrono::NaiveDate,
         from: Vec<String>,
+    },
+    Outlook {
+        since: chrono::NaiveDate,
+        from: Vec<String>,
+        client_id: String,
     },
 }
 
@@ -52,7 +59,7 @@ pub struct Totals {
 pub fn parse_args(args: &[String]) -> Result<Options, &'static str> {
     const USAGE: &str = "usage_invalid";
     let (mut service, mut query, mut out, mut cursor) = (None, None, None, None);
-    let mut login = None;
+    let (mut login, mut client_id) = (None, None);
     let (mut max, mut list_only) = (DEFAULT_MAX, false);
     let (mut provider, mut since, mut from) = (None, None, Vec::new());
     let mut rest = args.iter();
@@ -65,6 +72,7 @@ pub fn parse_args(args: &[String]) -> Result<Options, &'static str> {
         match flag.as_str() {
             "--keychain-service" => service = Some(value.clone()),
             "--login" => login = Some(value.clone()),
+            "--client-id" => client_id = Some(value.clone()),
             "--query" => query = Some(value.clone()),
             "--provider" => provider = Some(value.as_str()),
             "--since" => since = Some(parse_day(value).ok_or(USAGE)?),
@@ -75,7 +83,11 @@ pub fn parse_args(args: &[String]) -> Result<Options, &'static str> {
             _ => return Err(USAGE),
         }
     }
-    let source = match provider.unwrap_or("gmail") {
+    let provider = provider.unwrap_or("gmail");
+    if (provider == "outlook") != client_id.is_some() {
+        return Err(USAGE);
+    }
+    let source = match provider {
         "gmail" if since.is_none() && from.is_empty() => Source::Gmail {
             query: query.ok_or(USAGE)?,
         },
@@ -83,6 +95,15 @@ pub fn parse_args(args: &[String]) -> Result<Options, &'static str> {
             since: since.ok_or(USAGE)?,
             from,
         },
+        "outlook" if query.is_none() && login.is_none() && from.len() <= MAX_SENDERS => {
+            Source::Outlook {
+                since: since.ok_or(USAGE)?,
+                from,
+                client_id: client_id
+                    .filter(|id| outlook_login::valid_client_id(id))
+                    .ok_or(USAGE)?,
+            }
+        }
         _ => return Err(USAGE),
     };
     let options = Options {
@@ -116,6 +137,20 @@ pub async fn main(args: &[String]) -> Result<(), &'static str> {
             let credential = credential_for(&options)?;
             let open = || connect(icloud_mail::IMAP_HOST, icloud_mail::IMAP_PORT);
             icloud_mail::run(open, &credential, &criteria, &options, &mut stdout).await
+        }
+        Source::Outlook {
+            since,
+            from,
+            client_id,
+        } => {
+            outlook_mail::criteria(*since, from)?;
+            let credential = credential_for(&options)?;
+            let save = |token: &str| keychain::store(&options.service, &credential.account, token);
+            let http = outlook_login::http()?;
+            let microsoft = Endpoints::microsoft();
+            let session =
+                outlook_login::renew(&http, &microsoft, client_id, &credential, &save).await?;
+            outlook_mail::run(&session, &credential, *since, from, &options, &mut stdout).await
         }
     }
 }
@@ -170,20 +205,42 @@ pub async fn run<S: ImapStream>(
     totals.held = walk.held();
     mailbox.logout().await;
 
-    let mut summary = json!({
-        "messages_matched": matched,
-        "saved": totals.saved,
-        "already_saved": totals.already_saved,
-        "skipped": totals.skipped,
-    });
-    if cursor.is_some() {
-        summary["unread_left"] = json!(totals.left);
-    }
-    writeln!(output, "{summary}").map_err(|_| "output_failed")?;
-    totals.outcome()
+    totals.finish(matched, cursor.is_some(), output)
 }
 
 impl Totals {
+    pub fn finish(
+        &self,
+        matched: usize,
+        with_cursor: bool,
+        output: &mut (dyn Write + Send),
+    ) -> Result<(), &'static str> {
+        let mut summary = json!({
+            "messages_matched": matched,
+            "saved": self.saved,
+            "already_saved": self.already_saved,
+            "skipped": self.skipped,
+        });
+        if with_cursor {
+            summary["unread_left"] = json!(self.left);
+        }
+        writeln!(output, "{summary}").map_err(|_| "output_failed")?;
+        self.outcome()
+    }
+
+    /// A message skipped whole is named, because a cursor will not come back to it.
+    pub fn skip_message(
+        &mut self,
+        date: &str,
+        bytes: Option<u64>,
+        status: &str,
+        output: &mut (dyn Write + Send),
+    ) -> Result<(), &'static str> {
+        self.skipped += 1;
+        let line = json!({ "date": date, "bytes": bytes, "status": status });
+        writeln!(output, "{line}").map_err(|_| "output_failed")
+    }
+
     /// The error a run ends with after its summary, if any.
     pub fn outcome(&self) -> Result<(), &'static str> {
         if self.held {
@@ -214,28 +271,35 @@ pub async fn save_message<S: ImapStream>(
 ) -> Result<bool, &'static str> {
     let metadata = mailbox.metadata(uid).await?;
     let date = iso_date(&metadata.internal_date);
-    // A message skipped whole is named, because a cursor will not come back to it.
-    let mut skip = |status: &str| {
-        totals.skipped += 1;
-        let line = json!({ "date": date, "bytes": metadata.size, "status": status });
-        writeln!(output, "{line}").map_err(|_| "output_failed")
-    };
+    let size = Some(metadata.size);
     if metadata.size > MAX_MESSAGE_BYTES {
-        skip("message_too_large")?;
+        totals.skip_message(&date, size, "message_too_large", output)?;
         return Ok(true);
     }
     let raw = mailbox.message(uid).await?;
     let Some(mail) = pdf_parts::parse(&raw) else {
-        skip("message_unreadable")?;
+        totals.skip_message(&date, size, "message_unreadable", output)?;
         return Ok(true);
     };
+    save_candidates(&mail, &date, credential, options, totals, output)
+}
+
+/// Stores the PDFs of one message, with one line for each. `false` as in `save_message`.
+pub fn save_candidates(
+    mail: &ParsedMail,
+    date: &str,
+    credential: &Credential,
+    options: &Options,
+    totals: &mut Totals,
+    output: &mut (dyn Write + Send),
+) -> Result<bool, &'static str> {
     let mut settled = true;
     for candidate in &mail.candidates {
         let digest: String = Sha256::digest(&candidate.data)
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect();
-        let file_name = target_name(&date, &digest, candidate, credential);
+        let file_name = target_name(date, &digest, candidate, credential);
         let status = store(options, &file_name, &candidate.data)?;
         settled &= status != "name_conflict";
         match status {
