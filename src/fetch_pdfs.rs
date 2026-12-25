@@ -29,6 +29,8 @@ pub enum Source {
 
 pub struct Options {
     pub service: String,
+    /// Signs in with this name instead of the account of the keychain entry.
+    pub login: Option<String>,
     pub source: Source,
     pub out: PathBuf,
     pub max: usize,
@@ -41,6 +43,8 @@ pub struct Totals {
     pub saved: u64,
     pub already_saved: u64,
     pub skipped: u64,
+    /// A name conflict stopped a cursor's mark.
+    pub held: bool,
     /// Past the mark but over `--max`; reported only with a cursor.
     pub left: usize,
 }
@@ -48,6 +52,7 @@ pub struct Totals {
 pub fn parse_args(args: &[String]) -> Result<Options, &'static str> {
     const USAGE: &str = "usage_invalid";
     let (mut service, mut query, mut out, mut cursor) = (None, None, None, None);
+    let mut login = None;
     let (mut max, mut list_only) = (DEFAULT_MAX, false);
     let (mut provider, mut since, mut from) = (None, None, Vec::new());
     let mut rest = args.iter();
@@ -59,6 +64,7 @@ pub fn parse_args(args: &[String]) -> Result<Options, &'static str> {
         let value = rest.next().ok_or(USAGE)?;
         match flag.as_str() {
             "--keychain-service" => service = Some(value.clone()),
+            "--login" => login = Some(value.clone()),
             "--query" => query = Some(value.clone()),
             "--provider" => provider = Some(value.as_str()),
             "--since" => since = Some(parse_day(value).ok_or(USAGE)?),
@@ -81,6 +87,7 @@ pub fn parse_args(args: &[String]) -> Result<Options, &'static str> {
     };
     let options = Options {
         service: service.ok_or(USAGE)?,
+        login,
         source,
         out: out.ok_or(USAGE)?,
         max,
@@ -100,17 +107,25 @@ pub async fn main(args: &[String]) -> Result<(), &'static str> {
     match &options.source {
         Source::Gmail { query } => {
             imap_readonly::quote_query(query)?;
-            let credential = keychain::load(&options.service, &keychain::SystemSecurity)?;
+            let credential = credential_for(&options)?;
             let stream = connect(imap_readonly::IMAP_HOST, imap_readonly::IMAP_PORT).await?;
             run(stream, &credential, &options, &mut stdout).await
         }
         Source::ICloud { since, from } => {
             let criteria = icloud_mail::criteria(*since, from)?;
-            let credential = keychain::load(&options.service, &keychain::SystemSecurity)?;
+            let credential = credential_for(&options)?;
             let open = || connect(icloud_mail::IMAP_HOST, icloud_mail::IMAP_PORT);
             icloud_mail::run(open, &credential, &criteria, &options, &mut stdout).await
         }
     }
+}
+
+fn credential_for(options: &Options) -> Result<Credential, &'static str> {
+    let mut credential = keychain::load(&options.service, &keychain::SystemSecurity)?;
+    if let Some(login) = &options.login {
+        credential.account.clone_from(login);
+    }
+    Ok(credential)
 }
 
 async fn connect(host: &'static str, port: u16) -> Result<impl ImapStream, &'static str> {
@@ -152,6 +167,7 @@ pub async fn run<S: ImapStream>(
             save_message(&mut mailbox, uid, credential, options, &mut totals, output).await?;
         walk.done(writable(&mut cursor, options), uid, settled)?;
     }
+    totals.held = walk.held();
     mailbox.logout().await;
 
     let mut summary = json!({
@@ -163,7 +179,18 @@ pub async fn run<S: ImapStream>(
     if cursor.is_some() {
         summary["unread_left"] = json!(totals.left);
     }
-    writeln!(output, "{summary}").map_err(|_| "output_failed")
+    writeln!(output, "{summary}").map_err(|_| "output_failed")?;
+    totals.outcome()
+}
+
+impl Totals {
+    /// The error a run ends with after its summary, if any.
+    pub fn outcome(&self) -> Result<(), &'static str> {
+        if self.held {
+            return Err("name_conflict");
+        }
+        Ok(())
+    }
 }
 
 pub fn open_cursor(options: &Options) -> Result<Option<Cursor>, &'static str> {
@@ -186,16 +213,22 @@ pub async fn save_message<S: ImapStream>(
     output: &mut (dyn Write + Send),
 ) -> Result<bool, &'static str> {
     let metadata = mailbox.metadata(uid).await?;
-    if metadata.size > MAX_MESSAGE_BYTES {
+    let date = iso_date(&metadata.internal_date);
+    // A message skipped whole is named, because a cursor will not come back to it.
+    let mut skip = |status: &str| {
         totals.skipped += 1;
+        let line = json!({ "date": date, "bytes": metadata.size, "status": status });
+        writeln!(output, "{line}").map_err(|_| "output_failed")
+    };
+    if metadata.size > MAX_MESSAGE_BYTES {
+        skip("message_too_large")?;
         return Ok(true);
     }
     let raw = mailbox.message(uid).await?;
     let Some(mail) = pdf_parts::parse(&raw) else {
-        totals.skipped += 1;
+        skip("message_unreadable")?;
         return Ok(true);
     };
-    let date = iso_date(&metadata.internal_date);
     let mut settled = true;
     for candidate in &mail.candidates {
         let digest: String = Sha256::digest(&candidate.data)
@@ -256,7 +289,7 @@ fn target_name(date: &str, digest: &str, candidate: &Candidate, credential: &Cre
 }
 
 fn store(options: &Options, file_name: &str, data: &[u8]) -> Result<&'static str, &'static str> {
-    if !data.starts_with(b"%PDF-") {
+    if !has_pdf_header(data) {
         return Ok("not_pdf");
     }
     if data.len() as u64 > MAX_ATTACHMENT_BYTES {
@@ -276,6 +309,13 @@ fn store(options: &Options, file_name: &str, data: &[u8]) -> Result<&'static str
     attachments::save(&options.out, file_name, data, MAX_ATTACHMENT_BYTES)
         .map_err(|_| "write_failed")?;
     Ok("saved")
+}
+
+/// Readers accept the header anywhere in the first 1024 bytes, and some banks
+/// put a few bytes before it.
+fn has_pdf_header(data: &[u8]) -> bool {
+    let start = &data[..data.len().min(1024)];
+    start.windows(5).any(|window| window == b"%PDF-")
 }
 
 fn same_content(path: &Path, data: &[u8]) -> bool {

@@ -141,6 +141,7 @@ fn outcome(result: Result<(), &'static str>, output: &[u8], downloaded: Log) -> 
 fn options(job: &Job, source: fetch_pdfs::Source) -> fetch_pdfs::Options {
     fetch_pdfs::Options {
         service: "svc".to_string(),
+        login: None,
         source,
         out: job.out.clone(),
         max: job.max,
@@ -257,7 +258,7 @@ async fn a_pdf_that_could_not_be_written_is_read_again() {
 }
 
 #[tokio::test]
-async fn a_name_conflict_holds_the_mark_before_it() {
+async fn a_name_conflict_holds_the_mark_and_ends_the_run_with_an_error() {
     let job = job("conflict");
     assert_eq!(gmail(&job, &server(&[1])).await.0, Ok(()));
     let saved = std::fs::read_dir(&job.out).unwrap().next().unwrap();
@@ -265,9 +266,22 @@ async fn a_name_conflict_holds_the_mark_before_it() {
     std::fs::remove_file(&job.cursor).unwrap();
     for _ in 0..2 {
         let (result, downloaded, summary) = gmail(&job, &server(&[1, 2])).await;
-        assert_eq!((result, downloaded), (Ok(()), vec![1, 2]));
+        assert_eq!((result, downloaded), (Err("name_conflict"), vec![1, 2]));
         assert_eq!(summary["skipped"], 1);
     }
+    let (result, _, _) = icloud(&job, &server(&[1])).await;
+    assert_eq!(result, Err("name_conflict"));
+}
+
+#[tokio::test]
+async fn what_a_crash_left_half_written_blocks_nothing() {
+    let job = job("partial");
+    std::fs::write(job.out.join(".0123456789abcdef.part"), "%PDF-1.7\nha").unwrap();
+    let (result, downloaded, summary) = gmail(&job, &server(&[1])).await;
+    assert_eq!((result, downloaded), (Ok(()), vec![1]));
+    assert_eq!(summary["saved"], 1);
+    assert!(gmail(&job, &server(&[1])).await.1.is_empty());
+    assert_eq!(files(&job.out), 2, "the leftover and the complete PDF");
 }
 
 #[tokio::test]

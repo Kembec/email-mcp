@@ -23,7 +23,7 @@ mod keychain;
 #[path = "../src/pdf_parts.rs"]
 mod pdf_parts;
 
-const ACCOUNT: &str = "someone@example.com";
+const ACCOUNT: &str = "someone@icloud.com";
 const SECRET: &str = "abcdefghijklmnop";
 const MESSAGE: &str = "From: Bank <alerts@bank.example>\r\nContent-Type: application/pdf\r\n\
     Content-Disposition: attachment; filename=\"a.pdf\"\r\n\r\n%PDF-1.7\n%%EOF\r\n";
@@ -129,18 +129,21 @@ fn temp(tag: &str) -> PathBuf {
     dir
 }
 
-async fn run(
-    out: &Path,
-    server: Server,
-    max: usize,
-) -> (Result<(), &'static str>, String, Vec<(usize, String)>) {
+type Outcome = (Result<(), &'static str>, String, Vec<(usize, String)>);
+
+async fn run(out: &Path, server: Server, max: usize) -> Outcome {
+    run_as(ACCOUNT, out, server, max).await
+}
+
+async fn run_as(account: &str, out: &Path, server: Server, max: usize) -> Outcome {
     let credential = keychain::Credential {
-        account: ACCOUNT.to_string(),
+        account: account.to_string(),
         password: SECRET.to_string(),
     };
     let since = chrono::NaiveDate::from_ymd_opt(2026, 3, 1).unwrap();
     let options = fetch_pdfs::Options {
         service: "svc".to_string(),
+        login: None,
         source: fetch_pdfs::Source::ICloud {
             since,
             from: Vec::new(),
@@ -234,6 +237,23 @@ async fn login_uses_the_short_name_then_the_address_on_a_new_connection() {
     assert_eq!(result, Err("login_failed"));
     assert!(output.is_empty());
     assert_eq!(count(&commands, "LOGIN "), 2);
+}
+
+#[tokio::test]
+async fn an_own_domain_never_logs_in_with_the_short_name() {
+    const OWN: &str = "someone@example.com";
+    let own = Server {
+        user: OWN,
+        ..SERVER
+    };
+    let (result, _, commands) = run_as(OWN, &temp("own"), own, 50).await;
+    assert_eq!(result, Ok(()));
+    assert_eq!(count(&commands, "LOGIN "), 1);
+
+    // SERVER accepts only the short name, which must not be tried.
+    let (result, _, commands) = run_as(OWN, &temp("own-short"), SERVER, 50).await;
+    assert_eq!(result, Err("login_failed"));
+    assert_eq!(count(&commands, "LOGIN "), 1);
 }
 
 #[tokio::test]

@@ -3,10 +3,10 @@
 //! A UID only means something under the UIDVALIDITY it was read with, so a mark is the
 //! pair. The file holds digests and numbers, never an account, a sender or a mailbox name.
 
+use crate::attachments;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 const VERSION: u32 = 1;
@@ -108,10 +108,10 @@ impl Cursor {
             version: VERSION,
             marks: self.marks.clone(),
         };
-        let mut name = self.path.file_name().unwrap_or_default().to_os_string();
-        name.push(format!(".{}.tmp", std::process::id()));
-        let temporary = self.path.with_file_name(name);
-        let result = write_synced(&temporary, &serde_json::to_vec(&stored)?)
+        let temporary = self
+            .path
+            .with_file_name(format!(".{:016x}.part", rand::random::<u64>()));
+        let result = attachments::write_private(&temporary, &serde_json::to_vec(&stored)?)
             .and_then(|()| std::fs::rename(&temporary, &self.path));
         if result.is_err() {
             let _ = std::fs::remove_file(&temporary);
@@ -120,20 +120,11 @@ impl Cursor {
     }
 }
 
-fn write_synced(path: &Path, data: &[u8]) -> std::io::Result<()> {
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options.open(path)?;
-    file.write_all(data)?;
-    file.sync_all()
-}
-
 /// The walk over one mailbox: which UIDs to read, and the mark that follows them.
 pub struct Walk {
     pub uids: Vec<u32>,
     mark: Option<(String, u32)>,
+    held: bool,
 }
 
 impl Walk {
@@ -145,7 +136,11 @@ impl Walk {
         uids: Vec<u32>,
     ) -> Result<Self, &'static str> {
         let Some(cursor) = cursor else {
-            return Ok(Self { uids, mark: None });
+            return Ok(Self {
+                uids,
+                mark: None,
+                held: false,
+            });
         };
         // Without UIDVALIDITY the server does not promise that a UID means the same tomorrow.
         let uid_validity = uid_validity.ok_or("cursor_unsupported")?;
@@ -154,6 +149,7 @@ impl Walk {
         Ok(Self {
             uids,
             mark: Some((key, uid_validity)),
+            held: false,
         })
     }
 
@@ -165,12 +161,18 @@ impl Walk {
         uid: u32,
         settled: bool,
     ) -> Result<(), &'static str> {
-        if !settled {
-            self.mark = None;
+        if !settled && self.mark.take().is_some() {
+            self.held = true;
         }
         match (cursor, &self.mark) {
             (Some(cursor), Some((key, uid_validity))) => cursor.advance(key, *uid_validity, uid),
             _ => Ok(()),
         }
+    }
+
+    /// Whether the mark stopped before a message. The next run starts there again, so
+    /// the run must not end as if nothing were wrong.
+    pub fn held(&self) -> bool {
+        self.held
     }
 }
