@@ -1,6 +1,7 @@
 //! `email-mcp fetch-pdfs`: saves the PDF attachments matched by a mail search.
 
 use crate::attachments::{self, MAX_ATTACHMENT_BYTES};
+use crate::fetch_cursor::{Cursor, Scope, Walk};
 use crate::icloud_mail;
 use crate::imap_readonly::{self, ImapStream, Mailbox};
 use crate::keychain::{self, Credential};
@@ -28,10 +29,13 @@ pub enum Source {
 
 pub struct Options {
     pub service: String,
+    /// Signs in with this name instead of the account of the keychain entry.
+    pub login: Option<String>,
     pub source: Source,
     pub out: PathBuf,
     pub max: usize,
     pub list_only: bool,
+    pub cursor: Option<PathBuf>,
 }
 
 #[derive(Default)]
@@ -39,11 +43,16 @@ pub struct Totals {
     pub saved: u64,
     pub already_saved: u64,
     pub skipped: u64,
+    /// A name conflict stopped a cursor's mark.
+    pub held: bool,
+    /// Past the mark but over `--max`; reported only with a cursor.
+    pub left: usize,
 }
 
 pub fn parse_args(args: &[String]) -> Result<Options, &'static str> {
     const USAGE: &str = "usage_invalid";
-    let (mut service, mut query, mut out) = (None, None, None);
+    let (mut service, mut query, mut out, mut cursor) = (None, None, None, None);
+    let mut login = None;
     let (mut max, mut list_only) = (DEFAULT_MAX, false);
     let (mut provider, mut since, mut from) = (None, None, Vec::new());
     let mut rest = args.iter();
@@ -55,11 +64,13 @@ pub fn parse_args(args: &[String]) -> Result<Options, &'static str> {
         let value = rest.next().ok_or(USAGE)?;
         match flag.as_str() {
             "--keychain-service" => service = Some(value.clone()),
+            "--login" => login = Some(value.clone()),
             "--query" => query = Some(value.clone()),
             "--provider" => provider = Some(value.as_str()),
             "--since" => since = Some(parse_day(value).ok_or(USAGE)?),
             "--from" => from.push(value.clone()),
             "--out" => out = Some(PathBuf::from(value)),
+            "--cursor" => cursor = Some(PathBuf::from(value)),
             "--max" => max = value.parse().map_err(|_| USAGE)?,
             _ => return Err(USAGE),
         }
@@ -76,10 +87,12 @@ pub fn parse_args(args: &[String]) -> Result<Options, &'static str> {
     };
     let options = Options {
         service: service.ok_or(USAGE)?,
+        login,
         source,
         out: out.ok_or(USAGE)?,
         max,
         list_only,
+        cursor,
     };
     if !(1..=MAX_MESSAGES).contains(&options.max) {
         return Err(USAGE);
@@ -94,17 +107,25 @@ pub async fn main(args: &[String]) -> Result<(), &'static str> {
     match &options.source {
         Source::Gmail { query } => {
             imap_readonly::quote_query(query)?;
-            let credential = keychain::load(&options.service, &keychain::SystemSecurity)?;
+            let credential = credential_for(&options)?;
             let stream = connect(imap_readonly::IMAP_HOST, imap_readonly::IMAP_PORT).await?;
             run(stream, &credential, &options, &mut stdout).await
         }
         Source::ICloud { since, from } => {
             let criteria = icloud_mail::criteria(*since, from)?;
-            let credential = keychain::load(&options.service, &keychain::SystemSecurity)?;
+            let credential = credential_for(&options)?;
             let open = || connect(icloud_mail::IMAP_HOST, icloud_mail::IMAP_PORT);
             icloud_mail::run(open, &credential, &criteria, &options, &mut stdout).await
         }
     }
+}
+
+fn credential_for(options: &Options) -> Result<Credential, &'static str> {
+    let mut credential = keychain::load(&options.service, &keychain::SystemSecurity)?;
+    if let Some(login) = &options.login {
+        credential.account.clone_from(login);
+    }
+    Ok(credential)
 }
 
 async fn connect(host: &'static str, port: u16) -> Result<impl ImapStream, &'static str> {
@@ -124,26 +145,65 @@ pub async fn run<S: ImapStream>(
         return Err("usage_invalid");
     };
     let query = imap_readonly::quote_query(query)?;
+    let mut cursor = open_cursor(options)?;
     let mut mailbox = Mailbox::login(stream, credential).await?;
-    mailbox.open().await?;
+    let opened = mailbox.open().await?;
     let uids = mailbox.search(&query).await?;
+    let matched = uids.len();
     let mut totals = Totals::default();
+    let scope = Scope {
+        host: imap_readonly::IMAP_HOST,
+        account: &credential.account,
+        mailbox: &opened.name,
+        criteria: &query,
+        out: &options.out,
+    };
+    let mut walk = Walk::new(cursor.as_ref(), &scope, opened.uid_validity, uids)?;
+    let batch: Vec<u32> = walk.uids.iter().copied().take(options.max).collect();
+    totals.left = walk.uids.len() - batch.len();
 
-    for &uid in uids.iter().take(options.max) {
-        save_message(&mut mailbox, uid, credential, options, &mut totals, output).await?;
+    for uid in batch {
+        let settled =
+            save_message(&mut mailbox, uid, credential, options, &mut totals, output).await?;
+        walk.done(writable(&mut cursor, options), uid, settled)?;
     }
+    totals.held = walk.held();
     mailbox.logout().await;
 
-    let summary = json!({
-        "messages_matched": uids.len(),
+    let mut summary = json!({
+        "messages_matched": matched,
         "saved": totals.saved,
         "already_saved": totals.already_saved,
         "skipped": totals.skipped,
     });
-    writeln!(output, "{summary}").map_err(|_| "output_failed")
+    if cursor.is_some() {
+        summary["unread_left"] = json!(totals.left);
+    }
+    writeln!(output, "{summary}").map_err(|_| "output_failed")?;
+    totals.outcome()
 }
 
-/// Downloads one message of the open mailbox and stores its PDF attachments.
+impl Totals {
+    /// The error a run ends with after its summary, if any.
+    pub fn outcome(&self) -> Result<(), &'static str> {
+        if self.held {
+            return Err("name_conflict");
+        }
+        Ok(())
+    }
+}
+
+pub fn open_cursor(options: &Options) -> Result<Option<Cursor>, &'static str> {
+    options.cursor.as_deref().map(Cursor::open).transpose()
+}
+
+/// `--list` saves nothing, so it must not mark anything as read.
+pub fn writable<'a>(cursor: &'a mut Option<Cursor>, options: &Options) -> Option<&'a mut Cursor> {
+    cursor.as_mut().filter(|_| !options.list_only)
+}
+
+/// Downloads one message of the open mailbox and stores its PDF attachments. `false` when
+/// one of them could not be kept because another file has its name.
 pub async fn save_message<S: ImapStream>(
     mailbox: &mut Mailbox<S>,
     uid: u32,
@@ -151,18 +211,25 @@ pub async fn save_message<S: ImapStream>(
     options: &Options,
     totals: &mut Totals,
     output: &mut (dyn Write + Send),
-) -> Result<(), &'static str> {
+) -> Result<bool, &'static str> {
     let metadata = mailbox.metadata(uid).await?;
-    if metadata.size > MAX_MESSAGE_BYTES {
+    let date = iso_date(&metadata.internal_date);
+    // A message skipped whole is named, because a cursor will not come back to it.
+    let mut skip = |status: &str| {
         totals.skipped += 1;
-        return Ok(());
+        let line = json!({ "date": date, "bytes": metadata.size, "status": status });
+        writeln!(output, "{line}").map_err(|_| "output_failed")
+    };
+    if metadata.size > MAX_MESSAGE_BYTES {
+        skip("message_too_large")?;
+        return Ok(true);
     }
     let raw = mailbox.message(uid).await?;
     let Some(mail) = pdf_parts::parse(&raw) else {
-        totals.skipped += 1;
-        return Ok(());
+        skip("message_unreadable")?;
+        return Ok(true);
     };
-    let date = iso_date(&metadata.internal_date);
+    let mut settled = true;
     for candidate in &mail.candidates {
         let digest: String = Sha256::digest(&candidate.data)
             .iter()
@@ -170,6 +237,7 @@ pub async fn save_message<S: ImapStream>(
             .collect();
         let file_name = target_name(&date, &digest, candidate, credential);
         let status = store(options, &file_name, &candidate.data)?;
+        settled &= status != "name_conflict";
         match status {
             "saved" => totals.saved += 1,
             "already_saved" => totals.already_saved += 1,
@@ -187,7 +255,7 @@ pub async fn save_message<S: ImapStream>(
         });
         writeln!(output, "{line}").map_err(|_| "output_failed")?;
     }
-    Ok(())
+    Ok(settled)
 }
 
 fn parse_day(value: &str) -> Option<chrono::NaiveDate> {
@@ -221,7 +289,7 @@ fn target_name(date: &str, digest: &str, candidate: &Candidate, credential: &Cre
 }
 
 fn store(options: &Options, file_name: &str, data: &[u8]) -> Result<&'static str, &'static str> {
-    if !data.starts_with(b"%PDF-") {
+    if !has_pdf_header(data) {
         return Ok("not_pdf");
     }
     if data.len() as u64 > MAX_ATTACHMENT_BYTES {
@@ -241,6 +309,13 @@ fn store(options: &Options, file_name: &str, data: &[u8]) -> Result<&'static str
     attachments::save(&options.out, file_name, data, MAX_ATTACHMENT_BYTES)
         .map_err(|_| "write_failed")?;
     Ok("saved")
+}
+
+/// Readers accept the header anywhere in the first 1024 bytes, and some banks
+/// put a few bytes before it.
+fn has_pdf_header(data: &[u8]) -> bool {
+    let start = &data[..data.len().min(1024)];
+    start.windows(5).any(|window| window == b"%PDF-")
 }
 
 fn same_content(path: &Path, data: &[u8]) -> bool {

@@ -123,21 +123,16 @@ pub fn save(directory: &Path, raw_name: &str, data: &[u8], limit: u64) -> Result
     check_directory(directory)?;
     let path = directory.join(sanitize_file_name(raw_name));
 
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-
-    let mut file = options.open(&path).with_context(|| {
+    // The final name only ever holds a complete file, even if the machine stops midway.
+    let partial = directory.join(format!(".{:016x}.part", rand::random::<u64>()));
+    let result = write_private(&partial, data).and_then(|()| publish(&partial, &path));
+    let _ = std::fs::remove_file(&partial);
+    result.with_context(|| {
         format!(
-            "cannot create {} (files are never overwritten)",
+            "cannot write {} (files are never overwritten)",
             path.display()
         )
     })?;
-    if let Err(error) = write_private(&mut file, data) {
-        let _ = std::fs::remove_file(&path);
-        return Err(error).with_context(|| format!("cannot write {}", path.display()));
-    }
 
     Ok(SavedAttachment {
         path,
@@ -149,10 +144,31 @@ pub fn save(directory: &Path, raw_name: &str, data: &[u8], limit: u64) -> Result
     })
 }
 
-fn write_private(file: &mut std::fs::File, data: &[u8]) -> std::io::Result<()> {
+/// Gives `partial` its final name. Unlike a rename, a link never replaces a file.
+fn publish(partial: &Path, path: &Path) -> std::io::Result<()> {
+    match std::fs::hard_link(partial, path) {
+        // Some file systems (exFAT) have no links.
+        Err(error)
+            if error.kind() != std::io::ErrorKind::AlreadyExists
+                && std::fs::symlink_metadata(path).is_err() =>
+        {
+            std::fs::rename(partial, path)
+        }
+        result => result,
+    }
+}
+
+/// Writes a new owner-only file and syncs it; an existing path is an error.
+pub fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(path)?;
     // The umask may have narrowed the creation mode; pin it to exactly 0600.
     #[cfg(unix)]
     file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
     file.write_all(data)?;
-    file.flush()
+    // `fetch-pdfs --cursor` never reads the message again once its mark is written.
+    file.sync_all()
 }

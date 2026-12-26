@@ -5,6 +5,7 @@ use tokio::task::JoinSet;
 
 mod attachments;
 mod config;
+mod fetch_cursor;
 mod fetch_pdfs;
 mod gmail;
 mod gmail_attachments;

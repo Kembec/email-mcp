@@ -5,7 +5,7 @@
 
 use crate::keychain::Credential;
 use async_imap::imap_proto::{
-    AttributeValue, BodyStructure, MailboxDatum, NameAttribute, Response, Status,
+    AttributeValue, BodyStructure, MailboxDatum, NameAttribute, Response, ResponseCode, Status,
 };
 use async_imap::Session;
 use std::fmt::Debug;
@@ -22,6 +22,12 @@ pub struct Metadata {
     pub size: u64,
     /// `INTERNALDATE` as sent by the server, e.g. `17-Jul-2026 02:44:25 -0700`.
     pub internal_date: String,
+}
+
+/// A mailbox opened without write access. Its UIDs hold only under `uid_validity`.
+pub struct Opened {
+    pub name: String,
+    pub uid_validity: Option<u32>,
 }
 
 pub struct Mailbox<S: ImapStream> {
@@ -85,7 +91,7 @@ impl<S: ImapStream> Mailbox<S> {
 
     /// Opens the mailbox flagged `\All` (its name is localized), else `INBOX`,
     /// without write access.
-    pub async fn open(&mut self) -> Result<(), &'static str> {
+    pub async fn open(&mut self) -> Result<Opened, &'static str> {
         const MISSING: &str = "mailbox_missing";
         let mut all = None;
         self.command("LIST \"\" \"*\"", MISSING, |response| {
@@ -106,8 +112,25 @@ impl<S: ImapStream> Mailbox<S> {
             return Err(MISSING);
         }
         // The parsed name keeps the escapes of the quoted string it came in.
+        let uid_validity = self.examine_quoted(&name).await?;
+        Ok(Opened { name, uid_validity })
+    }
+
+    /// Opens a name already escaped and returns its UIDVALIDITY.
+    async fn examine_quoted(&mut self, name: &str) -> Result<Option<u32>, &'static str> {
+        let mut uid_validity = None;
         let command = format!("EXAMINE \"{name}\"");
-        self.command(&command, MISSING, |_| {}).await
+        self.command(&command, "mailbox_missing", |response| {
+            if let Response::Data {
+                code: Some(ResponseCode::UidValidity(value)),
+                ..
+            } = response
+            {
+                uid_validity = Some(*value);
+            }
+        })
+        .await?;
+        Ok(uid_validity)
     }
 
     /// Names of the mailboxes that can be opened and are not junk, trash,
@@ -140,14 +163,12 @@ impl<S: ImapStream> Mailbox<S> {
         Ok(names)
     }
 
-    /// Opens a listed mailbox without write access.
-    pub async fn examine(&mut self, name: &str) -> Result<(), &'static str> {
-        const MISSING: &str = "mailbox_missing";
+    /// Opens a listed mailbox without write access and returns its UIDVALIDITY.
+    pub async fn examine(&mut self, name: &str) -> Result<Option<u32>, &'static str> {
         if name.contains(['\r', '\n', '\0']) {
-            return Err(MISSING);
+            return Err("mailbox_missing");
         }
-        let command = format!("EXAMINE \"{}\"", escaped_name(name));
-        self.command(&command, MISSING, |_| {}).await
+        self.examine_quoted(&escaped_name(name)).await
     }
 
     /// Matching Gmail UIDs, newest first.

@@ -9,6 +9,8 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream};
 
 #[path = "../src/attachments.rs"]
 mod attachments;
+#[path = "../src/fetch_cursor.rs"]
+mod fetch_cursor;
 #[path = "../src/fetch_pdfs.rs"]
 mod fetch_pdfs;
 #[path = "../src/icloud.rs"]
@@ -153,12 +155,14 @@ async fn run(
     let credential = keychain::load("svc", &security(false)).ok().unwrap();
     let options = fetch_pdfs::Options {
         service: "svc".to_string(),
+        login: None,
         source: fetch_pdfs::Source::Gmail {
             query: "from:\"a\\b\" has:attachment".to_string(),
         },
         out: out.to_path_buf(),
         max: 50,
         list_only,
+        cursor: None,
     };
     let (client, server) = tokio::io::duplex(1 << 16);
     let server = tokio::spawn(serve(server, message.to_string(), fault));
@@ -266,13 +270,32 @@ async fn hostile_names_stay_inside_and_fake_pdfs_are_not_saved() {
 }
 
 #[tokio::test]
+async fn a_pdf_whose_header_comes_after_a_few_bytes_is_saved_unchanged() {
+    let out = temp("late-header");
+    let late = format!("\u{feff}\n{PDF}");
+    let too_late = format!("{}{PDF}", "x".repeat(1024));
+    let message = mail(&[
+        ("application/pdf", "late.pdf", &late),
+        ("application/pdf", "too-late.pdf", &too_late),
+    ]);
+    let (result, output, _) = run(&out, &message, Fault::None, false).await;
+    assert_eq!(result, Ok(()));
+    let lines = lines(&output);
+    assert_eq!(lines[0]["status"], "saved");
+    assert_eq!(lines[0]["bytes"], late.len());
+    assert_eq!(lines[1]["status"], "not_pdf");
+}
+
+#[tokio::test]
 async fn list_writes_nothing_and_oversized_messages_are_not_downloaded() {
     let out = temp("list");
     let message = mail(&[("application/pdf", "statement.pdf", PDF)]);
     let (_, output, _) = run(&out, &message, Fault::None, true).await;
     assert_eq!(lines(&output)[0]["status"], "listed");
     let (_, output, _) = run(&out, &message, Fault::Huge, false).await;
-    assert_eq!(lines(&output)[0]["skipped"], 1);
+    assert_eq!(lines(&output)[0]["status"], "message_too_large");
+    assert_eq!(lines(&output)[0]["date"], "2026-03-05");
+    assert_eq!(lines(&output)[1]["skipped"], 1);
     assert!(files(&out).is_empty());
 }
 
