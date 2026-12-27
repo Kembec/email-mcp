@@ -13,6 +13,7 @@ mod icloud;
 mod icloud_mail;
 mod imap_readonly;
 mod keychain;
+mod mail_search;
 mod mcp;
 mod oauth;
 mod outlook;
@@ -36,6 +37,7 @@ async fn main() -> Result<()> {
     let finished = match args.first().map(String::as_str) {
         Some("fetch-pdfs") => Some(fetch_pdfs::main(&args[1..]).await),
         Some("outlook-login") => Some(outlook_login::main(&args[1..]).await),
+        Some("search") => Some(mail_search::main(&args[1..]).await),
         _ => None,
     };
     if let Some(result) = finished {

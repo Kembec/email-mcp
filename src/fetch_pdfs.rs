@@ -5,7 +5,7 @@ use crate::fetch_cursor::{Cursor, Scope, Walk};
 use crate::icloud_mail;
 use crate::imap_readonly::{self, ImapStream, Mailbox};
 use crate::keychain::{self, Credential};
-use crate::outlook_login::{self, Endpoints};
+use crate::outlook_login::{self, Endpoints, Session};
 use crate::outlook_mail;
 use crate::pdf_parts::{self, Candidate, ParsedMail};
 use serde_json::json;
@@ -128,13 +128,13 @@ pub async fn main(args: &[String]) -> Result<(), &'static str> {
     match &options.source {
         Source::Gmail { query } => {
             imap_readonly::quote_query(query)?;
-            let credential = credential_for(&options)?;
+            let credential = credential_for(&options.service, options.login.as_deref())?;
             let stream = connect(imap_readonly::IMAP_HOST, imap_readonly::IMAP_PORT).await?;
             run(stream, &credential, &options, &mut stdout).await
         }
         Source::ICloud { since, from } => {
             let criteria = icloud_mail::criteria(*since, from)?;
-            let credential = credential_for(&options)?;
+            let credential = credential_for(&options.service, options.login.as_deref())?;
             let open = || connect(icloud_mail::IMAP_HOST, icloud_mail::IMAP_PORT);
             icloud_mail::run(open, &credential, &criteria, &options, &mut stdout).await
         }
@@ -144,26 +144,37 @@ pub async fn main(args: &[String]) -> Result<(), &'static str> {
             client_id,
         } => {
             outlook_mail::criteria(*since, from)?;
-            let credential = credential_for(&options)?;
-            let save = |token: &str| keychain::store(&options.service, &credential.account, token);
-            let http = outlook_login::http()?;
-            let microsoft = Endpoints::microsoft();
-            let session =
-                outlook_login::renew(&http, &microsoft, client_id, &credential, &save).await?;
+            let credential = credential_for(&options.service, options.login.as_deref())?;
+            let session = outlook_session(&options.service, client_id, &credential).await?;
             outlook_mail::run(&session, &credential, *since, from, &options, &mut stdout).await
         }
     }
 }
 
-fn credential_for(options: &Options) -> Result<Credential, &'static str> {
-    let mut credential = keychain::load(&options.service, &keychain::SystemSecurity)?;
-    if let Some(login) = &options.login {
-        credential.account.clone_from(login);
+pub(crate) fn credential_for(
+    service: &str,
+    login: Option<&str>,
+) -> Result<Credential, &'static str> {
+    let mut credential = keychain::load(service, &keychain::SystemSecurity)?;
+    if let Some(login) = login {
+        credential.account = login.to_string();
     }
     Ok(credential)
 }
 
-async fn connect(host: &'static str, port: u16) -> Result<impl ImapStream, &'static str> {
+/// Renews the saved grant; its replacement goes back to the same keychain entry.
+pub(crate) async fn outlook_session(
+    service: &str,
+    client_id: &str,
+    credential: &Credential,
+) -> Result<Session, &'static str> {
+    let save = |token: &str| keychain::store(service, &credential.account, token);
+    let http = outlook_login::http()?;
+    let microsoft = Endpoints::microsoft();
+    outlook_login::renew(&http, &microsoft, client_id, credential, &save).await
+}
+
+pub(crate) async fn connect(host: &'static str, port: u16) -> Result<impl ImapStream, &'static str> {
     crate::icloud::tls_connect(host, port)
         .await
         .map_err(|_| "connection_failed")
@@ -322,7 +333,7 @@ pub fn save_candidates(
     Ok(settled)
 }
 
-fn parse_day(value: &str) -> Option<chrono::NaiveDate> {
+pub(crate) fn parse_day(value: &str) -> Option<chrono::NaiveDate> {
     let shaped = value.len() == 10 && value.bytes().all(|b| b.is_ascii_digit() || b == b'-');
     shaped
         .then(|| chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d").ok())

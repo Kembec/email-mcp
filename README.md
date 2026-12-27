@@ -230,6 +230,21 @@ email-mcp fetch-pdfs --provider outlook --client-id <application id> --keychain-
 - Output is one JSON line per attachment (`date`, `sender_domain`, `file_name`, `bytes`, `sha256`, `encrypted`, `status`) and a summary line (`messages_matched`, `saved`, `already_saved`, `skipped`).
 - Errors exit non-zero with `error: <code>`: `keychain_entry_missing`, `login_failed`, `mailbox_missing`, `query_invalid`, among others.
 
+## Searching mail from the command line
+
+`search` finds mail by text in one account, read-only, with the same keychain entries as `fetch-pdfs`; run it once per account.
+
+```bash
+email-mcp search --provider gmail|icloud|outlook --keychain-service my-mail --text "factura de energía" \
+  [--login <name>] [--client-id <application id>] [--since 2026-01-01] [--max 10]
+```
+
+- `--client-id` is required for `outlook` and refused otherwise; `outlook` takes no `--login` and needs `outlook-login` first. `--max` is 1 to 50 (default 10). `--text` is up to 200 characters, accents included, without line breaks.
+- One JSON line per message, newest first: `id`, `date` (UTC), `from` (`name`, `address`), `to`, `subject`, `snippet` (at most 500 characters). Then `{"messages_matched":…,"returned":…,"mailboxes_failed":…}`. No match is success.
+- Gmail searches the text as a phrase in All Mail; iCloud searches every mailbox, sent included; Outlook uses Graph search. Junk, trash and drafts are left out.
+- Nothing is marked, moved or sent. Over 2 MB, a Gmail or iCloud message has an empty `snippet`; Outlook's is Graph's preview (about 255 characters) and no message is downloaded.
+- In Gmail and iCloud, `id` is the `Message-ID`, and copies with the same one are returned once.
+
 ## Tools
 
 | Tool | Description |
