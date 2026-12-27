@@ -292,7 +292,7 @@ async fn accents_go_as_a_utf8_literal() {
     assert_eq!(found.result, Ok(()));
     assert_eq!(
         starting(&found.log, "UID SEARCH "),
-        ["CHARSET UTF-8 X-GM-RAW {19} <\"Núñez\" -in:drafts>"]
+        ["CHARSET UTF-8 X-GM-RAW {20} <\"Núñez\" -in:drafts>"]
     );
 }
 
@@ -303,14 +303,20 @@ async fn gmail_requires_every_word() {
     let query = "\"reunión\" \"contrato\" -in:drafts after:2026/03/01";
     assert_eq!(
         starting(&found.log, "UID SEARCH "),
-        [format!("CHARSET UTF-8 X-GM-RAW {{{}}} <{query}>", query.len())]
+        [format!(
+            "CHARSET UTF-8 X-GM-RAW {{{}}} <{query}>",
+            query.len()
+        )]
     );
 }
 
 #[tokio::test]
 async fn icloud_requires_every_word() {
     for (text, command) in [
-        ("ana contrato", "SINCE 1-Mar-2026 TEXT \"ana\" TEXT \"contrato\""),
+        (
+            "ana contrato",
+            "SINCE 1-Mar-2026 TEXT \"ana\" TEXT \"contrato\"",
+        ),
         (
             "ana reunión",
             "CHARSET UTF-8 SINCE 1-Mar-2026 TEXT \"ana\" TEXT {8} <reunión>",

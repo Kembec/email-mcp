@@ -207,7 +207,9 @@ impl<S: ImapStream> Mailbox<S> {
         terms: &[(&str, &str)],
     ) -> Result<Vec<u32>, &'static str> {
         const FAILED: &str = "query_invalid";
-        let mut line = format!("UID SEARCH CHARSET UTF-8 {criteria}").trim_end().to_string();
+        let mut line = format!("UID SEARCH CHARSET UTF-8 {criteria}")
+            .trim_end()
+            .to_string();
         // What is sent after each continuation: a literal and the command up to the next.
         let mut rest = Vec::new();
         for (key, value) in terms {
