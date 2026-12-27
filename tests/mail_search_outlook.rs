@@ -74,7 +74,12 @@ fn reply(graph: &Graph, path: &str, base: &str) -> (u16, String) {
     let skip: usize = path
         .split_once("&page=")
         .map_or(0, |(_, n)| n.parse().unwrap());
-    let page: Vec<&Value> = graph.mails.iter().skip(skip).take(graph.page_size).collect();
+    let page: Vec<&Value> = graph
+        .mails
+        .iter()
+        .skip(skip)
+        .take(graph.page_size)
+        .collect();
     let mut body = json!({ "value": page });
     if skip + graph.page_size < graph.mails.len() {
         let base = if graph.foreign_next_link {
@@ -82,7 +87,10 @@ fn reply(graph: &Graph, path: &str, base: &str) -> (u16, String) {
         } else {
             base
         };
-        body["@odata.nextLink"] = json!(format!("{base}/me/messages?x=1&page={}", skip + graph.page_size));
+        body["@odata.nextLink"] = json!(format!(
+            "{base}/me/messages?x=1&page={}",
+            skip + graph.page_size
+        ));
     }
     (200, body.to_string())
 }
@@ -210,7 +218,10 @@ async fn filters_by_date_and_folder_and_prints_the_newest_first() {
 async fn every_word_is_required() {
     let (result, _, seen) = run(graph(Vec::new()), "ana reunión", None, 10).await;
     assert_eq!(result, Ok(()));
-    assert_eq!(search_value(&seen), r#""(\"ana\" OR participants:\"ana\") AND (\"reunión\" OR participants:\"reunión\")""#);
+    assert_eq!(
+        search_value(&seen),
+        r#""(\"ana\" OR participants:\"ana\") AND (\"reunión\" OR participants:\"reunión\")""#
+    );
 }
 
 #[tokio::test]
@@ -218,7 +229,12 @@ async fn operators_and_injection_stay_quoted() {
     let (_, _, seen) = run(graph(Vec::new()), "ana OR from:x", None, 10).await;
     assert_eq!(
         search_value(&seen),
-        format!("\"{} AND {} AND {}\"", term("ana"), term("OR"), term("from:x"))
+        format!(
+            "\"{} AND {} AND {}\"",
+            term("ana"),
+            term("OR"),
+            term("from:x")
+        )
     );
 
     let attack = "x\" a&$filter=#\\";
@@ -285,7 +301,10 @@ async fn since_alone_filters_received_mail_without_searching() {
     assert_eq!(ids, ["new", "older"]);
     assert_eq!(lines[2]["messages_matched"], 2);
     assert_eq!(lines[2]["complete"], true);
-    let listing = seen.iter().find(|p| p.starts_with("/me/messages?")).unwrap();
+    let listing = seen
+        .iter()
+        .find(|p| p.starts_with("/me/messages?"))
+        .unwrap();
     let listing = urlencoding::decode(listing).unwrap();
     assert!(listing.starts_with(
         "/me/messages?$filter=receivedDateTime ge 2026-03-01T00:00:00Z\

@@ -1,7 +1,6 @@
 //! What `search` covers, when it says it is incomplete, and how long it waits.
 #![allow(dead_code)]
 
-mod imap_stub;
 #[path = "../src/attachments.rs"]
 mod attachments;
 #[path = "../src/config.rs"]
@@ -16,6 +15,7 @@ mod icloud;
 mod icloud_mail;
 #[path = "../src/imap_readonly.rs"]
 mod imap_readonly;
+mod imap_stub;
 #[path = "../src/keychain.rs"]
 mod keychain;
 #[path = "../src/mail_search.rs"]

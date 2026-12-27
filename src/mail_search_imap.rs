@@ -230,7 +230,8 @@ async fn emit<S: ImapStream>(
         }
         let folder = &folders[hit.mailbox];
         if selected != hit.mailbox {
-            if within(options.timeout, mailbox.examine(&folder.name)).await?? != folder.uid_validity {
+            if within(options.timeout, mailbox.examine(&folder.name)).await?? != folder.uid_validity
+            {
                 return Err("mailbox_changed");
             }
             selected = hit.mailbox;
