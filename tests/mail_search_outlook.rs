@@ -24,6 +24,10 @@ mod imap_readonly;
 mod keychain;
 #[path = "../src/mail_search.rs"]
 mod mail_search;
+#[path = "../src/mail_search_graph.rs"]
+mod mail_search_graph;
+#[path = "../src/mail_search_imap.rs"]
+mod mail_search_imap;
 #[path = "../src/outlook_login.rs"]
 mod outlook_login;
 #[path = "../src/outlook_mail.rs"]
@@ -52,11 +56,12 @@ struct Graph {
     mails: Vec<Value>,
     status: u16,
     foreign_next_link: bool,
+    page_size: usize,
 }
 
 type Seen = Arc<Mutex<Vec<String>>>;
 
-/// Two messages a page, in the order given.
+/// `page_size` messages a page, in the order given.
 fn reply(graph: &Graph, path: &str, base: &str) -> (u16, String) {
     if graph.status != 200 {
         return (graph.status, format!("{{\"error\":\"{TOKEN}\"}}"));
@@ -69,15 +74,15 @@ fn reply(graph: &Graph, path: &str, base: &str) -> (u16, String) {
     let skip: usize = path
         .split_once("&page=")
         .map_or(0, |(_, n)| n.parse().unwrap());
-    let page: Vec<&Value> = graph.mails.iter().skip(skip).take(2).collect();
+    let page: Vec<&Value> = graph.mails.iter().skip(skip).take(graph.page_size).collect();
     let mut body = json!({ "value": page });
-    if skip + 2 < graph.mails.len() {
+    if skip + graph.page_size < graph.mails.len() {
         let base = if graph.foreign_next_link {
             "http://elsewhere.invalid"
         } else {
             base
         };
-        body["@odata.nextLink"] = json!(format!("{base}/me/messages?x=1&page={}", skip + 2));
+        body["@odata.nextLink"] = json!(format!("{base}/me/messages?x=1&page={}", skip + graph.page_size));
     }
     (200, body.to_string())
 }
@@ -126,6 +131,7 @@ fn graph(mails: Vec<Value>) -> Graph {
         mails,
         status: 200,
         foreign_next_link: false,
+        page_size: 2,
     }
 }
 
@@ -142,9 +148,10 @@ async fn run(
         },
         service: "svc".to_string(),
         login: None,
-        text: text.to_string(),
+        text: (!text.is_empty() || since.is_none()).then(|| text.to_string()),
         since: since.and_then(|(y, m, d)| chrono::NaiveDate::from_ymd_opt(y, m, d)),
         max,
+        timeout: std::time::Duration::from_secs(5),
     };
     let mut output = Vec::new();
     let result = mail_search::run_outlook(&session, &options, &mut output).await;
@@ -163,6 +170,10 @@ fn search_value(seen: &[String]) -> String {
     let value = path.split_once("$search=").unwrap().1;
     let value = value.split('&').next().unwrap();
     urlencoding::decode(value).unwrap().into_owned()
+}
+
+fn term(word: &str) -> String {
+    format!("(\\\"{word}\\\" OR participants:\\\"{word}\\\")")
 }
 
 #[tokio::test]
@@ -188,7 +199,8 @@ async fn filters_by_date_and_folder_and_prints_the_newest_first() {
     assert_eq!(lines[2]["messages_matched"], 3);
     assert_eq!(lines[2]["returned"], 2);
     assert_eq!(lines[2]["mailboxes_failed"], 0);
-    assert_eq!(search_value(&seen), "\"\\\"reunión\\\"\"");
+    assert_eq!(lines[2]["complete"], true);
+    assert_eq!(search_value(&seen), format!("\"{}\"", term("reunión")));
     assert!(seen
         .iter()
         .all(|p| !p.contains("$filter") && !p.contains("$value")));
@@ -198,7 +210,7 @@ async fn filters_by_date_and_folder_and_prints_the_newest_first() {
 async fn every_word_is_required() {
     let (result, _, seen) = run(graph(Vec::new()), "ana reunión", None, 10).await;
     assert_eq!(result, Ok(()));
-    assert_eq!(search_value(&seen), r#""\"ana\" AND \"reunión\"""#);
+    assert_eq!(search_value(&seen), r#""(\"ana\" OR participants:\"ana\") AND (\"reunión\" OR participants:\"reunión\")""#);
 }
 
 #[tokio::test]
@@ -206,13 +218,16 @@ async fn operators_and_injection_stay_quoted() {
     let (_, _, seen) = run(graph(Vec::new()), "ana OR from:x", None, 10).await;
     assert_eq!(
         search_value(&seen),
-        r#""\"ana\" AND \"OR\" AND \"from:x\"""#
+        format!("\"{} AND {} AND {}\"", term("ana"), term("OR"), term("from:x"))
     );
 
     let attack = "x\" a&$filter=#\\";
     let (result, _, seen) = run(graph(Vec::new()), attack, None, 10).await;
     assert_eq!(result, Ok(()));
-    assert_eq!(search_value(&seen), r#""\"x\" AND \"a&$filter=#\"""#);
+    assert_eq!(
+        search_value(&seen),
+        format!("\"{} AND {}\"", term("x"), term("a&$filter=#"))
+    );
     assert!(seen.iter().all(|p| !p.contains("&$filter")));
 
     for bad in ["a\r\nb", "\0", "", "\"\\", "1 2 3 4 5 6 7 8 9"] {
@@ -228,7 +243,9 @@ async fn no_match_is_success() {
     assert_eq!(result, Ok(()));
     assert_eq!(
         lines,
-        [json!({ "messages_matched": 0, "returned": 0, "mailboxes_failed": 0 })]
+        [json!({
+            "messages_matched": 0, "returned": 0, "mailboxes_failed": 0, "complete": true
+        })]
     );
 }
 
@@ -252,4 +269,58 @@ async fn failures_are_codes_and_print_nothing() {
     let (result, lines, _) = run(foreign, "x", None, 10).await;
     assert_eq!(result, Err("provider_error"));
     assert!(lines.is_empty());
+}
+
+#[tokio::test]
+async fn since_alone_filters_received_mail_without_searching() {
+    let mails = vec![
+        mail("new", "2026-03-05T00:00:00Z", "inbox-id"),
+        mail("sent", "2026-03-04T00:00:00Z", "sentitems-id"),
+        mail("junk", "2026-03-03T00:00:00Z", "junkemail-id"),
+        mail("older", "2026-03-02T00:00:00Z", "archive-id"),
+    ];
+    let (result, lines, seen) = run(graph(mails), "", Some((2026, 3, 1)), 10).await;
+    assert_eq!(result, Ok(()));
+    let ids: Vec<&Value> = lines[..2].iter().map(|line| &line["id"]).collect();
+    assert_eq!(ids, ["new", "older"]);
+    assert_eq!(lines[2]["messages_matched"], 2);
+    assert_eq!(lines[2]["complete"], true);
+    let listing = seen.iter().find(|p| p.starts_with("/me/messages?")).unwrap();
+    let listing = urlencoding::decode(listing).unwrap();
+    assert!(listing.starts_with(
+        "/me/messages?$filter=receivedDateTime ge 2026-03-01T00:00:00Z\
+         &$orderby=receivedDateTime desc&$select="
+    ));
+    assert!(!listing.contains("$search"));
+
+    let (result, lines, seen) = run(graph(Vec::new()), "", None, 10).await;
+    assert_eq!(result, Err("query_invalid"));
+    assert!(lines.is_empty() && seen.is_empty());
+}
+
+fn many(count: usize, page_size: usize) -> Graph {
+    let mails = (0..count)
+        .map(|n| mail(&n.to_string(), "2026-03-01T00:00:00Z", "inbox-id"))
+        .collect();
+    Graph {
+        page_size,
+        ..graph(mails)
+    }
+}
+
+#[tokio::test]
+async fn reaching_a_cap_is_said() {
+    let (_, lines, _) = run(many(999, 250), "x", None, 1).await;
+    assert_eq!(lines[1]["complete"], true);
+    let (result, lines, _) = run(many(1000, 250), "x", None, 1).await;
+    assert_eq!(result, Ok(()));
+    assert_eq!(lines[1]["messages_matched"], 1000);
+    assert_eq!(lines[1]["complete"], false);
+    // Without a search there is no such cap, only the one on pages.
+    let (_, lines, _) = run(many(1000, 250), "", Some((2026, 3, 1)), 1).await;
+    assert_eq!(lines[1]["complete"], true);
+    let (result, lines, _) = run(many(101, 1), "", Some((2026, 3, 1)), 1).await;
+    assert_eq!(result, Ok(()));
+    assert_eq!(lines[1]["messages_matched"], 100);
+    assert_eq!(lines[1]["complete"], false);
 }

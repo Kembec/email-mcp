@@ -116,6 +116,26 @@ impl<S: ImapStream> Mailbox<S> {
         Ok(Opened { name, uid_validity })
     }
 
+    /// The mailbox flagged `\All`, when the server shows one. Unlike `open`, it does not
+    /// stand in another for it.
+    pub async fn all_mailbox(&mut self) -> Result<Option<String>, &'static str> {
+        let mut all = None;
+        self.command("LIST \"\" \"*\"", "mailbox_missing", |response| {
+            if let Response::MailboxData(MailboxDatum::List {
+                name_attributes,
+                name,
+                ..
+            }) = response
+            {
+                if name_attributes.contains(&NameAttribute::All) {
+                    all = Some(name.to_string());
+                }
+            }
+        })
+        .await?;
+        Ok(all)
+    }
+
     /// Opens a name already escaped and returns its UIDVALIDITY.
     async fn examine_quoted(&mut self, name: &str) -> Result<Option<u32>, &'static str> {
         let mut uid_validity = None;

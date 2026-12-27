@@ -14,6 +14,8 @@ mod icloud_mail;
 mod imap_readonly;
 mod keychain;
 mod mail_search;
+mod mail_search_graph;
+mod mail_search_imap;
 mod mcp;
 mod oauth;
 mod outlook;

@@ -204,7 +204,8 @@ pub async fn renew(
     let grant: Grant = serde_json::from_value(body).map_err(|_| "provider_error")?;
     policy::check_granted(true, grant.scope.as_deref()).map_err(|_| "scope_excessive")?;
     if let Some(next) = grant.refresh_token.filter(|t| *t != credential.password) {
-        save(&next)?;
+        // Another renewal writing at the same moment makes a save fail its own check.
+        save(&next).or_else(|_| save(&next))?;
     }
     Ok(Session {
         http: http.clone(),

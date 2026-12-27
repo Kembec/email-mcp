@@ -232,17 +232,22 @@ email-mcp fetch-pdfs --provider outlook --client-id <application id> --keychain-
 
 ## Searching mail from the command line
 
-`search` finds mail by text in one account, read-only, with the same keychain entries as `fetch-pdfs`; run it once per account.
+`search` finds mail by text, or lists what arrived since a day, in one account, read-only, with the same keychain entries as `fetch-pdfs`; run it once per account.
 
 ```bash
 email-mcp search --provider gmail|icloud|outlook --keychain-service my-mail --text "factura de energía" \
   [--login <name>] [--client-id <application id>] [--since 2026-01-01] [--max 10]
+email-mcp search --provider gmail --keychain-service my-mail --since 2026-12-26
 ```
+
+- `--text` or `--since` is required. With `--since` alone only received mail is listed, sent left out: Gmail `after:`, iCloud `SINCE`, Outlook a `$filter` by date.
 
 - `--client-id` is required for `outlook` and refused otherwise; `outlook` takes no `--login` and needs `outlook-login` first. `--max` is 1 to 50 (default 10). `--text` is up to 200 characters and 8 words, accents included, without line breaks.
 - A message matches when it has every word, in any order and field; quotes and backslashes are dropped, and words such as `OR` or `from:x` are searched as written.
-- One JSON line per message, newest first: `id`, `date` (UTC), `from` (`name`, `address`), `to`, `subject`, `snippet` (at most 500 characters). Then `{"messages_matched":…,"returned":…,"mailboxes_failed":…}`. No match is success.
-- Gmail searches All Mail; iCloud searches every mailbox, sent included; Outlook uses Graph search. Junk, trash and drafts are left out.
+- One JSON line per message, newest first: `id`, `date` (UTC), `from` (`name`, `address`), `to`, `subject`, `snippet` (at most 500 characters). Then `{"messages_matched":…,"returned":…,"mailboxes_failed":…,"complete":true|false}`. No match is success.
+- Gmail searches All Mail; iCloud searches every mailbox, sent included; Outlook uses Graph search, each word also among the recipients. Junk, trash and drafts are left out.
+- `complete` is `false` when part of the account was not searched: a mailbox failed; Gmail does not show All Mail over IMAP (every listed mailbox is read, but archived mail without a label is out of reach); Outlook reached Graph's limit of about 1000 search results, or 100 pages.
+- The connection and each IMAP command have 60 seconds; past them the error is `connection_failed`. An Outlook request has 120.
 - Nothing is marked, moved or sent. Over 2 MB, a Gmail or iCloud message has an empty `snippet`; Outlook's is Graph's preview (about 255 characters) and no message is downloaded.
 - In Gmail and iCloud, `id` is the `Message-ID`, and copies with the same one are returned once.
 
