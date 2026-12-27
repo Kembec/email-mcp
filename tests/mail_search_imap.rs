@@ -88,7 +88,10 @@ fn literal(uid: u32, item: &str, data: &str) -> String {
 
 fn fetch(mailbox: &str, command: &str) -> String {
     let (uids, items) = command.split_once(' ').unwrap();
-    assert!(!items.contains("BODY[") && items.contains("BODY.PEEK["), "{items}");
+    assert!(
+        !items.contains("BODY[") && items.contains("BODY.PEEK["),
+        "{items}"
+    );
     uids.split(',')
         .map(|uid| {
             let uid: u32 = uid.parse().unwrap();
@@ -120,14 +123,20 @@ async fn serve(stream: DuplexStream, server: Server, log: Log) {
         }
         let (tag, command) = line.trim_end().split_once(' ').unwrap();
         let mut command = command.to_string();
-        if let Some((_, length)) = command.strip_suffix('}').and_then(|c| c.rsplit_once('{')) {
-            let mut text = vec![0; length.parse().unwrap()];
+        let mut pending = command.clone();
+        // One continuation for each literal; the command goes on after its bytes.
+        while let Some(length) = pending
+            .strip_suffix('}')
+            .and_then(|c| c.rsplit_once('{'))
+            .and_then(|(_, n)| n.parse::<usize>().ok())
+        {
+            let mut text = vec![0; length];
             stream.write_all(b"+ go ahead\r\n").await.unwrap();
             stream.read_exact(&mut text).await.unwrap();
-            let mut end = [0; 2];
-            stream.read_exact(&mut end).await.unwrap();
-            assert_eq!(&end, b"\r\n", "nothing follows the literal");
-            command = format!("{command} <{}>", String::from_utf8(text).unwrap());
+            let mut rest = String::new();
+            stream.read_line(&mut rest).await.unwrap();
+            pending = rest.strip_suffix("\r\n").unwrap().to_string();
+            command = format!("{command} <{}>{pending}", String::from_utf8(text).unwrap());
         }
         log.lock().unwrap().push(command.clone());
         let ok = |data: String| format!("{data}{tag} OK done\r\n");
@@ -218,7 +227,7 @@ async fn run(server: Server, text: &str, since: bool, max: usize) -> Outcome {
     };
     let log = Log::default();
     let shared = log.clone();
-    let mut connect = move || {
+    let connect = move || {
         let (client, side) = tokio::io::duplex(1 << 16);
         tokio::spawn(serve(side, server, shared.clone()));
         std::future::ready(Ok(client))
@@ -279,22 +288,60 @@ async fn gmail_searches_all_mail_and_prints_the_newest_first() {
 
 #[tokio::test]
 async fn accents_go_as_a_utf8_literal() {
-    let found = run(GMAIL, "reunión de Núñez", false, 10).await;
+    let found = run(GMAIL, "Núñez", false, 10).await;
     assert_eq!(found.result, Ok(()));
-    let text = "\"reunión de Núñez\" -in:drafts";
     assert_eq!(
         starting(&found.log, "UID SEARCH "),
-        [format!(
-            "CHARSET UTF-8 X-GM-RAW {{{}}} <{text}>",
-            text.len()
-        )]
+        ["CHARSET UTF-8 X-GM-RAW {19} <\"Núñez\" -in:drafts>"]
     );
+}
 
-    let found = run(SERVER, "Núñez", true, 10).await;
+#[tokio::test]
+async fn gmail_requires_every_word() {
+    let found = run(GMAIL, "  reunión   contrato ", true, 10).await;
     assert_eq!(found.result, Ok(()));
+    let query = "\"reunión\" \"contrato\" -in:drafts after:2026/03/01";
+    assert_eq!(
+        starting(&found.log, "UID SEARCH "),
+        [format!("CHARSET UTF-8 X-GM-RAW {{{}}} <{query}>", query.len())]
+    );
+}
+
+#[tokio::test]
+async fn icloud_requires_every_word() {
+    for (text, command) in [
+        ("ana contrato", "SINCE 1-Mar-2026 TEXT \"ana\" TEXT \"contrato\""),
+        (
+            "ana reunión",
+            "CHARSET UTF-8 SINCE 1-Mar-2026 TEXT \"ana\" TEXT {8} <reunión>",
+        ),
+        (
+            "Núñez contrato año",
+            "CHARSET UTF-8 SINCE 1-Mar-2026 TEXT {7} <Núñez> TEXT \"contrato\" TEXT {4} <año>",
+        ),
+    ] {
+        let found = run(SERVER, text, true, 10).await;
+        assert_eq!(found.result, Ok(()), "{text}");
+        assert_eq!(starting(&found.log, "UID SEARCH "), [command; 2]);
+    }
+    let found = run(SERVER, "año", false, 10).await;
     assert_eq!(
         starting(&found.log, "UID SEARCH ")[0],
-        "CHARSET UTF-8 SINCE 1-Mar-2026 TEXT {7} <Núñez>"
+        "CHARSET UTF-8 TEXT {4} <año>"
+    );
+}
+
+#[tokio::test]
+async fn operators_are_only_words() {
+    let found = run(GMAIL, "ana OR from:x", false, 10).await;
+    assert_eq!(
+        starting(&found.log, "UID SEARCH "),
+        ["X-GM-RAW \"\\\"ana\\\" \\\"OR\\\" \\\"from:x\\\" -in:drafts\""]
+    );
+    let found = run(SERVER, "ana OR from:x", false, 10).await;
+    assert_eq!(
+        starting(&found.log, "UID SEARCH ")[0],
+        "TEXT \"ana\" TEXT \"OR\" TEXT \"from:x\""
     );
 }
 
@@ -326,7 +373,10 @@ async fn icloud_reads_sent_mail_too_and_orders_across_mailboxes() {
 
 #[tokio::test]
 async fn a_message_in_two_mailboxes_is_returned_once() {
-    let server = Server { uids: "9", ..SERVER };
+    let server = Server {
+        uids: "9",
+        ..SERVER
+    };
     let found = run(server, "x", false, 10).await;
     assert_eq!(found.lines.len(), 2);
     assert_eq!(found.lines[1]["messages_matched"], 2);
@@ -446,17 +496,21 @@ async fn injection_attempts_stay_inside_the_text() {
     assert!(mail_search::check_text(&"ñ".repeat(200)).is_ok());
     assert!(mail_search::check_text(&"a".repeat(201)).is_err());
 
-    let attack = "\" ALL) UID STORE 1 \\";
-    let found = run(SERVER, attack, false, 10).await;
+    assert!(mail_search::check_text("1 2 3 4 5 6 7 8").is_ok());
+    for bad in ["1 2 3 4 5 6 7 8 9", "\" \\ \"\""] {
+        assert!(mail_search::check_text(bad).is_err(), "{bad:?}");
+    }
+
+    let found = run(SERVER, "\" ALL) STORE \\", false, 10).await;
     assert_eq!(
         starting(&found.log, "UID SEARCH ")[0],
-        "TEXT \"\\\" ALL) UID STORE 1 \\\\\""
+        "TEXT \"ALL)\" TEXT \"STORE\""
     );
-    // In Gmail the text cannot close its phrase and add operators.
+    // In Gmail a word cannot close its quotes and add operators.
     let found = run(GMAIL, "a\" in:trash {9}", false, 10).await;
     assert_eq!(
         starting(&found.log, "UID SEARCH ")[0],
-        "X-GM-RAW \"\\\"a  in:trash {9}\\\" -in:drafts\""
+        "X-GM-RAW \"\\\"a\\\" \\\"in:trash\\\" \\\"{9}\\\" -in:drafts\""
     );
 }
 
@@ -477,7 +531,14 @@ fn arguments_are_checked_before_any_connection() {
         assert_eq!(max(bad), Err("usage_invalid"));
     }
     let client = "00000000-0000-4000-8000-000000000000";
-    let outlook = ["--provider", "outlook", "--text", "x", "--client-id", client];
+    let outlook = [
+        "--provider",
+        "outlook",
+        "--text",
+        "x",
+        "--client-id",
+        client,
+    ];
     assert_eq!(parse(&outlook), Ok(10));
     for bad in [
         &["--text", "x"][..],

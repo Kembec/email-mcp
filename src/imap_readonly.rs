@@ -198,37 +198,51 @@ impl<S: ImapStream> Mailbox<S> {
         Ok(uids)
     }
 
-    /// Matching UIDs, newest first, for criteria whose last value is `text` sent as a
-    /// UTF-8 literal: its bytes are counted, so none of them is read as IMAP syntax.
+    /// Matching UIDs, newest first, for `criteria` followed by each key and its value. A
+    /// value that is not ASCII goes as a UTF-8 literal, one continuation each: its bytes
+    /// are counted, so none of them is read as IMAP syntax.
     pub async fn search_utf8(
         &mut self,
         criteria: &str,
-        text: &str,
+        terms: &[(&str, &str)],
     ) -> Result<Vec<u32>, &'static str> {
         const FAILED: &str = "query_invalid";
-        let command = format!("UID SEARCH CHARSET UTF-8 {criteria} {{{}}}", text.len());
+        let mut line = format!("UID SEARCH CHARSET UTF-8 {criteria}").trim_end().to_string();
+        // What is sent after each continuation: a literal and the command up to the next.
+        let mut rest = Vec::new();
+        for (key, value) in terms {
+            line.push_str(&format!(" {key} "));
+            if value.is_ascii() {
+                line.push_str(&quote_query(value)?);
+            } else {
+                line.push_str(&format!("{{{}}}", value.len()));
+                rest.push(std::mem::replace(&mut line, value.to_string()));
+            }
+        }
+        rest.push(line);
+        let mut lines = rest.into_iter();
+        let command = lines.next().ok_or(FAILED)?;
         let id = self
             .session
             .run_command(&command)
             .await
             .map_err(|_| FAILED)?;
         let mut uids = Vec::new();
-        let mut sent = false;
         loop {
             let data = match self.session.read_response().await {
                 Some(Ok(data)) => data,
                 _ => return Err(FAILED),
             };
             match data.parsed() {
-                Response::Continue { .. } if !sent => {
-                    sent = true;
+                Response::Continue { .. } => {
+                    let next = lines.next().ok_or(FAILED)?;
                     self.session
-                        .run_command_untagged(text)
+                        .run_command_untagged(&next)
                         .await
                         .map_err(|_| FAILED)?;
                 }
                 Response::Done { tag, status, .. } if *tag == id => {
-                    if !sent || !matches!(status, Status::Ok) {
+                    if lines.len() > 0 || !matches!(status, Status::Ok) {
                         return Err(FAILED);
                     }
                     break;

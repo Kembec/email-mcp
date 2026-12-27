@@ -20,6 +20,7 @@ const USAGE: &str = "usage_invalid";
 const DEFAULT_MAX: usize = 10;
 const MAX_RESULTS: usize = 50;
 const MAX_TEXT_CHARS: usize = 200;
+const MAX_WORDS: usize = 8;
 const MAX_SNIPPET_CHARS: usize = 500;
 /// A larger message is listed from its headers alone.
 const MAX_BODY_BYTES: u64 = 2 * 1024 * 1024;
@@ -109,13 +110,22 @@ pub fn parse_args(args: &[String]) -> Result<Options, &'static str> {
 
 /// Refused before any connection: a line break or NUL would end an IMAP command.
 pub fn check_text(text: &str) -> Result<(), &'static str> {
-    let bad = text.trim().is_empty()
-        || text.chars().count() > MAX_TEXT_CHARS
-        || text.chars().any(char::is_control);
-    if bad {
+    words(text).map(|_| ())
+}
+
+/// A message matches when it has every word, in any order and field, as on the phone.
+/// Quotes and backslashes are dropped, so no word can leave the quotes it is sent in.
+fn words(text: &str) -> Result<Vec<String>, &'static str> {
+    let bad = text.chars().count() > MAX_TEXT_CHARS || text.chars().any(char::is_control);
+    let words: Vec<String> = text
+        .split_whitespace()
+        .map(|word| word.replace(['"', '\\'], ""))
+        .filter(|word| !word.is_empty())
+        .collect();
+    if bad || words.is_empty() || words.len() > MAX_WORDS {
         return Err("query_invalid");
     }
-    Ok(())
+    Ok(words)
 }
 
 pub async fn main(args: &[String]) -> Result<(), &'static str> {
@@ -146,13 +156,12 @@ pub async fn run_gmail<S: ImapStream>(
     options: &Options,
     output: &mut (dyn Write + Send),
 ) -> Result<(), &'static str> {
-    check_text(&options.text)?;
-    // Gmail has no escape for a quote inside a phrase; as a phrase, no operator applies.
-    let phrase = options.text.replace('"', " ");
-    if phrase.trim().is_empty() {
-        return Err("query_invalid");
-    }
-    let mut query = format!("\"{phrase}\" -in:drafts");
+    // Quoted, a word is searched as written: no operator in it applies.
+    let quoted: Vec<String> = words(&options.text)?
+        .iter()
+        .map(|word| format!("\"{word}\""))
+        .collect();
+    let mut query = format!("{} -in:drafts", quoted.join(" "));
     if let Some(since) = options.since {
         query.push_str(&format!(" after:{}", since.format("%Y/%m/%d")));
     }
@@ -162,7 +171,7 @@ pub async fn run_gmail<S: ImapStream>(
         let quoted = imap_readonly::quote_query(&query)?;
         mailbox.search(&quoted).await?
     } else {
-        mailbox.search_utf8("X-GM-RAW", &query).await?
+        mailbox.search_utf8("", &[("X-GM-RAW", &query)]).await?
     };
     let folders = [Folder {
         name: opened.name,
@@ -186,7 +195,19 @@ where
     F: FnMut() -> Fut,
     Fut: Future<Output = Result<S, &'static str>>,
 {
-    check_text(&options.text)?;
+    let words = words(&options.text)?;
+    let terms: Vec<(&str, &str)> = words.iter().map(|word| ("TEXT", word.as_str())).collect();
+    let ascii = words
+        .iter()
+        .all(|word| word.is_ascii())
+        .then(|| {
+            words
+                .iter()
+                .map(|word| Ok(format!("TEXT {}", imap_readonly::quote_query(word)?)))
+                .collect::<Result<Vec<_>, &'static str>>()
+                .map(|terms| terms.join(" "))
+        })
+        .transpose()?;
     let since = options
         .since
         .map(|day| format!("SINCE {} ", day.format("%-d-%b-%Y")))
@@ -202,12 +223,9 @@ where
             continue;
         };
         opened += 1;
-        let found = if options.text.is_ascii() {
-            let quoted = imap_readonly::quote_query(&options.text)?;
-            mailbox.search_by(&format!("{since}TEXT {quoted}")).await
-        } else {
-            let criteria = format!("{since}TEXT");
-            mailbox.search_utf8(&criteria, &options.text).await
+        let found = match &ascii {
+            Some(criteria) => mailbox.search_by(&format!("{since}{criteria}")).await,
+            None => mailbox.search_utf8(&since, &terms).await,
         };
         let Ok(uids) = found else {
             failed += 1;
@@ -362,14 +380,14 @@ fn summary(
     writeln!(output, "{value}").map_err(|_| "output_failed")
 }
 
-/// The text as one quoted phrase inside the quoted `$search` value, so that no KQL
-/// operator or property in it applies.
+/// Every word quoted and joined by `AND` inside the quoted `$search` value, so that no
+/// KQL operator or property in a word applies.
 fn graph_search(text: &str) -> Result<String, &'static str> {
-    let phrase = text.replace(['"', '\\'], " ");
-    if phrase.trim().is_empty() {
-        return Err("query_invalid");
-    }
-    Ok(format!("\"\\\"{phrase}\\\"\""))
+    let quoted: Vec<String> = words(text)?
+        .iter()
+        .map(|word| format!("\\\"{word}\\\""))
+        .collect();
+    Ok(format!("\"{}\"", quoted.join(" AND ")))
 }
 
 /// Graph does not combine `$search` with `$filter`, so `since` and the folders are
@@ -379,7 +397,6 @@ pub async fn run_outlook(
     options: &Options,
     output: &mut (dyn Write + Send),
 ) -> Result<(), &'static str> {
-    check_text(&options.text)?;
     let search = graph_search(&options.text)?;
     let mut skipped = Vec::new();
     for name in SKIPPED_FOLDERS {

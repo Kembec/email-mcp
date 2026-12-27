@@ -189,18 +189,33 @@ async fn filters_by_date_and_folder_and_prints_the_newest_first() {
     assert_eq!(lines[2]["returned"], 2);
     assert_eq!(lines[2]["mailboxes_failed"], 0);
     assert_eq!(search_value(&seen), "\"\\\"reunión\\\"\"");
-    assert!(seen.iter().all(|p| !p.contains("$filter") && !p.contains("$value")));
+    assert!(seen
+        .iter()
+        .all(|p| !p.contains("$filter") && !p.contains("$value")));
 }
 
 #[tokio::test]
-async fn injection_stays_inside_the_phrase() {
-    let attack = "x\" OR from:a&$filter=#\\";
+async fn every_word_is_required() {
+    let (result, _, seen) = run(graph(Vec::new()), "ana reunión", None, 10).await;
+    assert_eq!(result, Ok(()));
+    assert_eq!(search_value(&seen), r#""\"ana\" AND \"reunión\"""#);
+}
+
+#[tokio::test]
+async fn operators_and_injection_stay_quoted() {
+    let (_, _, seen) = run(graph(Vec::new()), "ana OR from:x", None, 10).await;
+    assert_eq!(
+        search_value(&seen),
+        r#""\"ana\" AND \"OR\" AND \"from:x\"""#
+    );
+
+    let attack = "x\" a&$filter=#\\";
     let (result, _, seen) = run(graph(Vec::new()), attack, None, 10).await;
     assert_eq!(result, Ok(()));
-    assert_eq!(search_value(&seen), "\"\\\"x  OR from:a&$filter=# \\\"\"");
+    assert_eq!(search_value(&seen), r#""\"x\" AND \"a&$filter=#\"""#);
     assert!(seen.iter().all(|p| !p.contains("&$filter")));
 
-    for bad in ["a\r\nb", "\0", "", "\"\\"] {
+    for bad in ["a\r\nb", "\0", "", "\"\\", "1 2 3 4 5 6 7 8 9"] {
         let (result, lines, seen) = run(graph(Vec::new()), bad, None, 10).await;
         assert_eq!(result, Err("query_invalid"), "{bad:?}");
         assert!(lines.is_empty() && seen.is_empty());

@@ -174,7 +174,10 @@ pub(crate) async fn outlook_session(
     outlook_login::renew(&http, &microsoft, client_id, credential, &save).await
 }
 
-pub(crate) async fn connect(host: &'static str, port: u16) -> Result<impl ImapStream, &'static str> {
+pub(crate) async fn connect(
+    host: &'static str,
+    port: u16,
+) -> Result<impl ImapStream, &'static str> {
     crate::icloud::tls_connect(host, port)
         .await
         .map_err(|_| "connection_failed")
