@@ -46,7 +46,7 @@ fn short_name(address: &str) -> Option<&str> {
 
 /// Signs in with the short name when there is one, and once more with the whole
 /// address. Returns the name that worked.
-async fn sign_in<'a, S, F, Fut>(
+pub(crate) async fn sign_in<'a, S, F, Fut>(
     connect: &mut F,
     credential: &'a Credential,
 ) -> Result<(Mailbox<S>, &'a str), &'static str>

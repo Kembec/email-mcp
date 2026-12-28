@@ -13,10 +13,15 @@ mod icloud;
 mod icloud_mail;
 mod imap_readonly;
 mod keychain;
+mod mail_search;
+mod mail_search_graph;
+mod mail_search_imap;
 mod mcp;
 mod oauth;
 mod outlook;
 mod outlook_attachments;
+mod outlook_login;
+mod outlook_mail;
 mod pdf_parts;
 mod policy;
 mod tool_schemas;
@@ -31,8 +36,14 @@ async fn main() -> Result<()> {
         .skip(1)
         .map(|arg| arg.to_string_lossy().into_owned())
         .collect();
-    if args.first().map(String::as_str) == Some("fetch-pdfs") {
-        if let Err(code) = fetch_pdfs::main(&args[1..]).await {
+    let finished = match args.first().map(String::as_str) {
+        Some("fetch-pdfs") => Some(fetch_pdfs::main(&args[1..]).await),
+        Some("outlook-login") => Some(outlook_login::main(&args[1..]).await),
+        Some("search") => Some(mail_search::main(&args[1..]).await),
+        _ => None,
+    };
+    if let Some(result) = finished {
+        if let Err(code) = result {
             eprintln!("error: {code}");
             std::process::exit(1);
         }

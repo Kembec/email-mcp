@@ -116,6 +116,26 @@ impl<S: ImapStream> Mailbox<S> {
         Ok(Opened { name, uid_validity })
     }
 
+    /// The mailbox flagged `\All`, when the server shows one. Unlike `open`, it does not
+    /// stand in another for it.
+    pub async fn all_mailbox(&mut self) -> Result<Option<String>, &'static str> {
+        let mut all = None;
+        self.command("LIST \"\" \"*\"", "mailbox_missing", |response| {
+            if let Response::MailboxData(MailboxDatum::List {
+                name_attributes,
+                name,
+                ..
+            }) = response
+            {
+                if name_attributes.contains(&NameAttribute::All) {
+                    all = Some(name.to_string());
+                }
+            }
+        })
+        .await?;
+        Ok(all)
+    }
+
     /// Opens a name already escaped and returns its UIDVALIDITY.
     async fn examine_quoted(&mut self, name: &str) -> Result<Option<u32>, &'static str> {
         let mut uid_validity = None;
@@ -136,6 +156,14 @@ impl<S: ImapStream> Mailbox<S> {
     /// Names of the mailboxes that can be opened and are not junk, trash,
     /// drafts or sent mail, as the server wrote them.
     pub async fn received_mailboxes(&mut self) -> Result<Vec<String>, &'static str> {
+        self.mailboxes_without(&[NameAttribute::Sent]).await
+    }
+
+    /// As `received_mailboxes`, with sent mail unless `also` names it.
+    pub async fn mailboxes_without(
+        &mut self,
+        also: &[NameAttribute<'static>],
+    ) -> Result<Vec<String>, &'static str> {
         let mut names = Vec::new();
         self.command("LIST \"\" \"*\"", "mailbox_missing", |response| {
             if let Response::MailboxData(MailboxDatum::List {
@@ -151,8 +179,7 @@ impl<S: ImapStream> Mailbox<S> {
                             | NameAttribute::Junk
                             | NameAttribute::Trash
                             | NameAttribute::Drafts
-                            | NameAttribute::Sent
-                    )
+                    ) || also.contains(attribute)
                 });
                 if !excluded {
                     names.push(name.to_string());
@@ -189,6 +216,131 @@ impl<S: ImapStream> Mailbox<S> {
         uids.sort_unstable_by(|a, b| b.cmp(a));
         uids.dedup();
         Ok(uids)
+    }
+
+    /// Matching UIDs, newest first, for `criteria` followed by each key and its value. A
+    /// value that is not ASCII goes as a UTF-8 literal, one continuation each: its bytes
+    /// are counted, so none of them is read as IMAP syntax.
+    pub async fn search_utf8(
+        &mut self,
+        criteria: &str,
+        terms: &[(&str, &str)],
+    ) -> Result<Vec<u32>, &'static str> {
+        const FAILED: &str = "query_invalid";
+        let mut line = format!("UID SEARCH CHARSET UTF-8 {criteria}")
+            .trim_end()
+            .to_string();
+        // What is sent after each continuation: a literal and the command up to the next.
+        let mut rest = Vec::new();
+        for (key, value) in terms {
+            line.push_str(&format!(" {key} "));
+            if value.is_ascii() {
+                line.push_str(&quote_query(value)?);
+            } else {
+                line.push_str(&format!("{{{}}}", value.len()));
+                rest.push(std::mem::replace(&mut line, value.to_string()));
+            }
+        }
+        rest.push(line);
+        let mut lines = rest.into_iter();
+        let command = lines.next().ok_or(FAILED)?;
+        let id = self
+            .session
+            .run_command(&command)
+            .await
+            .map_err(|_| FAILED)?;
+        let mut uids = Vec::new();
+        loop {
+            let data = match self.session.read_response().await {
+                Some(Ok(data)) => data,
+                _ => return Err(FAILED),
+            };
+            match data.parsed() {
+                Response::Continue { .. } => {
+                    let next = lines.next().ok_or(FAILED)?;
+                    self.session
+                        .run_command_untagged(&next)
+                        .await
+                        .map_err(|_| FAILED)?;
+                }
+                Response::Done { tag, status, .. } if *tag == id => {
+                    if lines.len() > 0 || !matches!(status, Status::Ok) {
+                        return Err(FAILED);
+                    }
+                    break;
+                }
+                Response::MailboxData(MailboxDatum::Search(found)) => {
+                    uids.extend_from_slice(found);
+                }
+                _ => {}
+            }
+        }
+        uids.sort_unstable_by(|a, b| b.cmp(a));
+        uids.dedup();
+        Ok(uids)
+    }
+
+    /// `metadata` of several messages at once; one the server no longer has is left out.
+    pub async fn metadata_of(
+        &mut self,
+        uids: &[u32],
+    ) -> Result<Vec<(u32, Metadata)>, &'static str> {
+        const PER_COMMAND: usize = 200;
+        let mut found = Vec::new();
+        for chunk in uids.chunks(PER_COMMAND) {
+            let set: Vec<String> = chunk.iter().map(u32::to_string).collect();
+            let command = format!(
+                "UID FETCH {} (RFC822.SIZE INTERNALDATE BODY.PEEK[HEADER.FIELDS (DATE)])",
+                set.join(",")
+            );
+            self.command(&command, FETCH_FAILED, |response| {
+                let Response::Fetch(_, values) = response else {
+                    return;
+                };
+                let (mut uid, mut size, mut date) = (None, None, None);
+                for value in values {
+                    match value {
+                        AttributeValue::Uid(value) => uid = Some(*value),
+                        AttributeValue::Rfc822Size(bytes) => size = Some(u64::from(*bytes)),
+                        AttributeValue::InternalDate(text) => date = Some(text.to_string()),
+                        _ => {}
+                    }
+                }
+                if let (Some(uid), Some(size)) = (uid, size) {
+                    if chunk.contains(&uid) {
+                        let internal_date = date.unwrap_or_default();
+                        found.push((
+                            uid,
+                            Metadata {
+                                size,
+                                internal_date,
+                            },
+                        ));
+                    }
+                }
+            })
+            .await?;
+        }
+        Ok(found)
+    }
+
+    /// The headers alone, for a message too large to download.
+    pub async fn header(&mut self, uid: u32) -> Result<Vec<u8>, &'static str> {
+        let command = format!("UID FETCH {uid} BODY.PEEK[HEADER]");
+        let mut raw = None;
+        self.command(&command, FETCH_FAILED, |response| {
+            for value in attributes_of(response, uid) {
+                if let AttributeValue::BodySection {
+                    data: Some(data), ..
+                }
+                | AttributeValue::Rfc822Header(Some(data)) = value
+                {
+                    raw = Some(data.to_vec());
+                }
+            }
+        })
+        .await?;
+        raw.ok_or(FETCH_FAILED)
     }
 
     /// What `judge` says of the message's `BODYSTRUCTURE`; `None` when the
