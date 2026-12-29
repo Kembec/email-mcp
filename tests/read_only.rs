@@ -43,6 +43,12 @@ fn state(tag: &str) -> Arc<AppState> {
     Arc::new(AppState::with_dir(dir).unwrap())
 }
 
+fn sending_state(tag: &str) -> Arc<AppState> {
+    let mut state = Arc::into_inner(state(tag)).unwrap();
+    state.sending_allowed = true;
+    Arc::new(state)
+}
+
 fn text(v: &Value) -> &str {
     v["content"][0]["text"].as_str().unwrap_or("")
 }
@@ -79,16 +85,22 @@ fn scopes_are_exact_per_mode() {
 
 #[tokio::test]
 async fn gmail_auth_url_carries_the_chosen_scope() {
-    for (args, expected) in [
-        (json!({}), FULL_GMAIL),
-        (json!({ "read_only": false }), FULL_GMAIL),
-        (json!({ "read_only": true }), READ_ONLY_GMAIL),
+    for (args, sending, expected) in [
+        (json!({}), false, READ_ONLY_GMAIL),
+        (json!({}), true, READ_ONLY_GMAIL),
+        (json!({ "read_only": true }), true, READ_ONLY_GMAIL),
+        (json!({ "read_only": false }), true, FULL_GMAIL),
     ] {
         let mut args = args;
+        let s = if sending {
+            sending_state("url")
+        } else {
+            state("url")
+        };
         args["provider"] = json!("gmail");
         args["account_id"] = json!("g");
         args["client_id"] = json!("cid");
-        let result = tools::call("auth_start", args, &state("url")).await;
+        let result = tools::call("auth_start", args, &s).await;
         let wanted = format!("&scope={}&", urlencoding::encode(expected));
         assert!(text(&result).contains(&wanted), "{}", text(&result));
     }
@@ -191,7 +203,7 @@ async fn send_is_refused_on_read_only_before_the_network() {
     for (provider, tag) in [(Provider::Gmail, "sg"), (Provider::Outlook, "so")] {
         // The token is expired: reaching the client would attempt a refresh
         // and fail with a different message.
-        let s = state(tag);
+        let s = sending_state(tag);
         s.upsert_account(account(provider, true, None))
             .await
             .unwrap();
@@ -207,6 +219,52 @@ async fn send_is_refused_on_read_only_before_the_network() {
             "Error: account 'a' is read-only; sending is not allowed"
         );
     }
+}
+
+#[tokio::test]
+async fn while_sending_is_off_nothing_can_send_nor_ask_for_it() {
+    let names = |sending| -> Vec<String> {
+        let tools = tool_schemas::list(sending);
+        let tools = tools.as_array().unwrap().iter();
+        tools
+            .map(|tool| tool["name"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let mut with_sending = names(true);
+    assert!(with_sending.contains(&"send_message".to_string()));
+    with_sending.retain(|name| name != "send_message");
+    assert_eq!(names(false), with_sending);
+
+    // An account saved with full access, whose token is still valid, does not send either.
+    let s = state("off");
+    let mut full = account(Provider::Gmail, false, None);
+    full.access_token = Some("at".into());
+    full.expires_at = Some(i64::MAX);
+    s.upsert_account(full).await.unwrap();
+    let send = json!({ "account_id": "a", "to": "x@x.com", "subject": "s", "body": "b" });
+    let refused = tools::call("send_message", send, &s).await;
+    assert_eq!(refused["isError"], true);
+    assert!(text(&refused).contains("sending is turned off"));
+
+    for (tool, args) in [
+        (
+            "auth_start",
+            json!({ "provider": "gmail", "account_id": "g", "client_id": "c", "read_only": false }),
+        ),
+        (
+            "auth_start",
+            json!({ "provider": "outlook", "account_id": "o", "client_id": "c", "read_only": false }),
+        ),
+        (
+            "auth_add_icloud",
+            json!({ "account_id": "i", "email": "a@icloud.com", "app_password": "p", "read_only": false }),
+        ),
+    ] {
+        let refused = tools::call(tool, args, &s).await;
+        assert!(text(&refused).contains("full access is turned off"));
+    }
+    assert!(s.pending_auths.lock().await.is_empty());
+    assert_eq!(s.load_accounts().await.unwrap().len(), 1);
 }
 
 #[tokio::test]
@@ -286,11 +344,11 @@ async fn a_stale_process_cannot_restore_full_access() {
 
 #[tokio::test]
 async fn mistyped_limits_and_icloud_mode_are_not_ignored() {
-    let s = state("strict");
+    let s = sending_state("strict");
     let icloud = |read_only: Value| json!({ "account_id": "i", "email": "a@icloud.com", "app_password": "p", "read_only": read_only });
     let refused = tools::call("auth_add_icloud", icloud(json!("true")), &s).await;
     assert!(text(&refused).contains("read_only must be a boolean"));
-    tools::call("auth_add_icloud", icloud(json!(true)), &s).await;
+    tools::call("auth_add_icloud", icloud(Value::Null), &s).await;
     let send = json!({ "account_id": "i", "to": "x@y.z", "subject": "s", "body": "b" });
     assert!(text(&tools::call("send_message", send, &s).await).contains("read-only"));
 

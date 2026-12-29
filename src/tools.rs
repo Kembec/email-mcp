@@ -1,4 +1,4 @@
-use crate::config::{Account, AppState, Provider};
+use crate::config::{Account, AppState, Provider, ALLOW_SEND_VAR};
 use crate::{attachments, gmail, icloud, oauth, outlook, policy};
 use serde_json::{json, Value};
 use std::path::Path;
@@ -70,7 +70,7 @@ async fn do_call(name: &str, args: Value, state: &Arc<AppState>) -> anyhow::Resu
                 .ok_or_else(|| anyhow::anyhow!("client_id is required"))?
                 .to_string();
             let client_secret = args["client_secret"].as_str().map(|s| s.to_string());
-            let access = access_options(&args, &provider)?;
+            let access = access_options(&args, &provider, state.sending_allowed)?;
 
             let result = oauth::start_oauth(
                 state.clone(),
@@ -117,7 +117,7 @@ async fn do_call(name: &str, args: Value, state: &Arc<AppState>) -> anyhow::Resu
                 refresh_token: None,
                 expires_at: None,
                 icloud_password: Some(app_password),
-                read_only: read_only_option(&args)?,
+                read_only: read_only_option(&args, state.sending_allowed)?,
                 tenant: None,
             };
 
@@ -234,6 +234,9 @@ async fn do_call(name: &str, args: Value, state: &Arc<AppState>) -> anyhow::Resu
         "download_attachment" => download_attachment(&args, state).await,
 
         "send_message" => {
+            if !state.sending_allowed {
+                anyhow::bail!("sending is turned off; it needs {ALLOW_SEND_VAR}=1 in the server's environment");
+            }
             let account_id = args["account_id"].as_str().unwrap_or("");
             let to = args["to"].as_str().unwrap_or("");
             let subject = args["subject"].as_str().unwrap_or("");
@@ -331,17 +334,25 @@ async fn do_call(name: &str, args: Value, state: &Arc<AppState>) -> anyhow::Resu
     }
 }
 
+/// An account only reads unless asked otherwise, and that is refused while sending is off.
 /// A mistyped option must fail instead of silently granting write access.
-fn read_only_option(args: &Value) -> anyhow::Result<bool> {
+fn read_only_option(args: &Value, sending_allowed: bool) -> anyhow::Result<bool> {
     match &args["read_only"] {
-        Value::Null => Ok(false),
-        Value::Bool(value) => Ok(*value),
+        Value::Null | Value::Bool(true) => Ok(true),
+        Value::Bool(false) if sending_allowed => Ok(false),
+        Value::Bool(false) => anyhow::bail!(
+            "full access is turned off; it needs {ALLOW_SEND_VAR}=1 in the server's environment"
+        ),
         _ => anyhow::bail!("read_only must be a boolean"),
     }
 }
 
-fn access_options(args: &Value, provider: &Provider) -> anyhow::Result<oauth::AccessOptions> {
-    let read_only = read_only_option(args)?;
+fn access_options(
+    args: &Value,
+    provider: &Provider,
+    sending_allowed: bool,
+) -> anyhow::Result<oauth::AccessOptions> {
+    let read_only = read_only_option(args, sending_allowed)?;
     let tenant = match &args["tenant"] {
         Value::Null => None,
         Value::String(value) => Some(value.clone()),

@@ -136,6 +136,25 @@ fn save_does_not_follow_a_symlink() {
     assert!(!target.exists());
 }
 
+/// Raw, any of these would add to the address and turn a read into another request.
+#[tokio::test]
+async fn an_id_or_folder_stays_one_piece_of_the_address() {
+    const ID: &str = "send?$httpMethod=POST&x=/../y";
+    const ENCODED: &str = "send%3F%24httpMethod%3DPOST%26x%3D%2F..%2Fy";
+    let found = || json!({ "id": "found" }).to_string();
+
+    let base = serve(vec![(ENCODED, found())]).await;
+    let message = gmail_client(base.clone()).get_message(ID).await.unwrap();
+    assert_eq!(message["id"], "found");
+    let message = outlook_client(base).get_message(ID).await.unwrap();
+    assert_eq!(message["id"], "found");
+
+    let listed = json!({ "resultSizeEstimate": 7 }).to_string();
+    let base = serve(vec![(ENCODED, listed)]).await;
+    let list = gmail_client(base).list_messages(ID, 1).await.unwrap();
+    assert_eq!(list["total_estimate"], 7);
+}
+
 #[test]
 fn limits_and_directory() {
     let dir = temp("limit");
