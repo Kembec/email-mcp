@@ -227,11 +227,12 @@ pub async fn run<S: ImapStream>(
     let Source::Gmail { query } = &options.source else {
         return Err("usage_invalid");
     };
-    let query = imap_readonly::quote_query(query)?;
+    let typed = query;
+    let query = imap_readonly::quote_query(typed)?;
     let mut cursor = open_cursor(options)?;
     let mut mailbox = Mailbox::login(stream, credential).await?;
     let opened = mailbox.open().await?;
-    let uids = mailbox.search(&query).await?;
+    let uids = mailbox.search(typed).await?;
     let matched = uids.len();
     let mut totals = Totals::default();
     let scope = Scope {

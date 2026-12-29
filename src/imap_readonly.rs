@@ -46,6 +46,11 @@ pub fn quote_query(query: &str) -> Result<String, &'static str> {
     ))
 }
 
+/// A line break ends the command: what follows it would be another one, of any kind.
+fn is_one_line(text: &str) -> bool {
+    !text.contains(['\r', '\n', '\0'])
+}
+
 impl<S: ImapStream> Mailbox<S> {
     pub async fn login(stream: S, credential: &Credential) -> Result<Self, &'static str> {
         Self::login_as(stream, &credential.account, &credential.password).await
@@ -67,6 +72,9 @@ impl<S: ImapStream> Mailbox<S> {
         failure: &'static str,
         mut on_data: impl FnMut(&Response<'_>),
     ) -> Result<(), &'static str> {
+        if !is_one_line(command) {
+            return Err(failure);
+        }
         let id = self
             .session
             .run_command(command)
@@ -84,6 +92,8 @@ impl<S: ImapStream> Mailbox<S> {
                         _ => Err(failure),
                     };
                 }
+                // The server waits for a literal nobody will send: neither side would go on.
+                Response::Continue { .. } => return Err(failure),
                 other => on_data(other),
             }
         }
@@ -108,7 +118,7 @@ impl<S: ImapStream> Mailbox<S> {
         })
         .await?;
         let name = all.unwrap_or_else(|| "INBOX".to_string());
-        if name.contains(['\r', '\n', '\0']) {
+        if !is_one_line(&name) {
             return Err(MISSING);
         }
         // The parsed name keeps the escapes of the quoted string it came in.
@@ -192,19 +202,22 @@ impl<S: ImapStream> Mailbox<S> {
 
     /// Opens a listed mailbox without write access and returns its UIDVALIDITY.
     pub async fn examine(&mut self, name: &str) -> Result<Option<u32>, &'static str> {
-        if name.contains(['\r', '\n', '\0']) {
+        if !is_one_line(name) {
             return Err("mailbox_missing");
         }
         self.examine_quoted(&escaped_name(name)).await
     }
 
-    /// Matching Gmail UIDs, newest first.
-    pub async fn search(&mut self, quoted_query: &str) -> Result<Vec<u32>, &'static str> {
-        self.search_by(&format!("X-GM-RAW {quoted_query}")).await
+    /// Matching UIDs of a search as typed in Gmail, newest first.
+    pub async fn search(&mut self, query: &str) -> Result<Vec<u32>, &'static str> {
+        let quoted = quote_query(query)?;
+        self.search_by(&format!("X-GM-RAW {quoted}")).await
     }
 
-    /// Matching UIDs for IMAP search criteria, newest first.
-    pub async fn search_by(&mut self, criteria: &str) -> Result<Vec<u32>, &'static str> {
+    /// Matching UIDs for IMAP search criteria, newest first. The criteria are sent as they
+    /// come, so this stays inside the crate.
+    #[allow(dead_code)] // the library uses only a part of this file
+    pub(crate) async fn search_by(&mut self, criteria: &str) -> Result<Vec<u32>, &'static str> {
         let mut uids = Vec::new();
         let command = format!("UID SEARCH {criteria}");
         self.command(&command, "query_invalid", |response| {
@@ -220,13 +233,19 @@ impl<S: ImapStream> Mailbox<S> {
 
     /// Matching UIDs, newest first, for `criteria` followed by each key and its value. A
     /// value that is not ASCII goes as a UTF-8 literal, one continuation each: its bytes
-    /// are counted, so none of them is read as IMAP syntax.
-    pub async fn search_utf8(
+    /// are counted, so none of them is read as IMAP syntax. The criteria and the keys are sent
+    /// as they come, so this stays inside the crate.
+    #[allow(dead_code)] // the library uses only a part of this file
+    pub(crate) async fn search_utf8(
         &mut self,
         criteria: &str,
         terms: &[(&str, &str)],
     ) -> Result<Vec<u32>, &'static str> {
         const FAILED: &str = "query_invalid";
+        let mut texts = terms.iter().flat_map(|(key, value)| [key, value]);
+        if !is_one_line(criteria) || !texts.all(|text| is_one_line(text)) {
+            return Err(FAILED);
+        }
         let mut line = format!("UID SEARCH CHARSET UTF-8 {criteria}")
             .trim_end()
             .to_string();

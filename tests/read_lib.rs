@@ -1,6 +1,6 @@
 //! The library as another program uses it: a whole read, and nothing but reads.
 
-use mail_read::imap_readonly::{quote_query, Mailbox};
+use mail_read::imap_readonly::Mailbox;
 use mail_read::{attachments, keychain::Credential, pdf_parts};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream};
 
@@ -50,8 +50,7 @@ async fn reads_a_pdf_with_commands_that_change_nothing() {
         (opened.name.as_str(), opened.uid_validity),
         ("All", Some(5))
     );
-    let query = quote_query("from:bank.example").unwrap();
-    assert_eq!(mailbox.search(&query).await.unwrap(), [7]);
+    assert_eq!(mailbox.search("from:bank.example").await.unwrap(), [7]);
     let metadata = mailbox.metadata(7).await.unwrap();
     assert_eq!(metadata.size, MESSAGE.len() as u64);
     let raw = mailbox.message(7).await.unwrap();
