@@ -5,11 +5,13 @@ use tokio::task::JoinSet;
 
 mod attachments;
 mod config;
+mod fetch_arrivals;
 mod fetch_cursor;
 mod fetch_pdfs;
 mod gmail;
 mod gmail_attachments;
 mod gmail_login;
+mod gmail_mail;
 mod icloud;
 mod icloud_mail;
 mod imap_readonly;

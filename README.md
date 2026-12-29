@@ -193,7 +193,7 @@ It returns the `path`, `bytes` and `sha256` of the file, never its content.
 
 ## Fetching PDF attachments from the command line (Gmail)
 
-For unattended runs on macOS, without OAuth. Store a Google [app password](https://myaccount.google.com/apppasswords) in the login keychain (`security` prompts for it):
+For unattended runs on macOS, without OAuth (an app password also sends; for a grant that only reads, see [below](#searching-gmail-without-a-password-that-can-send)). Store a Google [app password](https://myaccount.google.com/apppasswords) in the login keychain (`security` prompts for it):
 
 ```bash
 security add-generic-password -s my-mail -a you@example.com -w
@@ -260,23 +260,32 @@ email-mcp search --provider gmail --keychain-service my-mail --since 2026-12-26
 
 ## Searching Gmail without a password that can send
 
-An app password opens IMAP and also sends. With `--client-keychain-service`, `search` uses the Gmail API with a grant that only reads (`gmail.readonly`).
+An app password opens IMAP and also sends. With `--client-keychain-service`, `search` and `fetch-pdfs` use the Gmail API with a grant that only reads (`gmail.readonly`).
 
 1. In Google Cloud Console, enable the **Gmail API**, create a "Desktop app" OAuth client and download its JSON.
 2. Keep that JSON, on one line as downloaded, as the password of an entry made in Keychain Access. The prompt of `security … -w` cuts it at 128 characters, which ends in `client_invalid`.
-3. Sign in once, then search:
+3. Sign in once, then search or fetch:
 
 ```bash
 email-mcp gmail-login --keychain-service my-gmail-read --account you@example.com \
   --client-keychain-service my-google-client
 email-mcp search --provider gmail --keychain-service my-gmail-read \
   --client-keychain-service my-google-client --text "factura de energía"
+email-mcp fetch-pdfs --keychain-service my-gmail-read --client-keychain-service my-google-client \
+  --query 'has:attachment filename:pdf newer_than:40d' --out /absolute/dir
 ```
 
 - `gmail-login` prints an address and waits up to 15 minutes for the browser to return to this machine. The grant is kept only if it reads mail and nothing more (`scope_missing`, `scope_excessive`) and belongs to `--account` (`account_mismatch`). Other codes: `client_invalid`, `login_declined`, `login_blocked` (the organization does not allow the app), `code_expired`, `login_failed`.
 - Use a `--keychain-service` of its own: the grant replaces the password of an entry with the same name and account.
 - `search` sends only reads to the mailbox. Spam and trash are left out. `snippet` is Gmail's own preview. `--login` is not accepted.
 - `complete` is `false` with more than 10,000 matches, or when a message could not be read; those are counted in `mailboxes_failed`. `login_expired` means the grant lapsed or was withdrawn: sign in again.
+
+With `fetch-pdfs`:
+
+- PDFs are picked and named as over IMAP. Mail of the last five minutes waits for the next run.
+- The cursor marks the time of arrival, apart from the IMAP one: after switching, the first run goes through the whole search again. A message taken out of spam after the cursor passed its time is not seen.
+- A date in `--query` starts at midnight in California, as the Gmail API reads it; use seconds (`after:1772582400`) for an exact start.
+- A quote or parenthesis left open is `query_invalid`. More than 10,000 matches are `too_many_messages`. If Google fails during the search, nothing is saved: run it again.
 
 ## Tools
 
