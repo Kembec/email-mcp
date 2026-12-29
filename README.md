@@ -287,6 +287,14 @@ With `fetch-pdfs`:
 - A date in `--query` starts at midnight in California, as the Gmail API reads it; use seconds (`after:1772582400`) for an exact start.
 - A quote or parenthesis left open is `query_invalid`. More than 10,000 matches are `too_many_messages`. If Google fails during the search, nothing is saved: run it again.
 
+## Reading from another Rust program
+
+The package also builds a library, `mail_read`, with only the part that reads: IMAP (`EXAMINE`, `BODY.PEEK`), the PDFs of a message, how they are stored, and keychain entries. What sends, moves, marks or deletes mail is not in it. It is not published to crates.io and its API may change, so pin a commit:
+
+```toml
+mail_read = { package = "email-mcp", git = "https://github.com/Kembec/email-mcp", rev = "<commit>" }
+```
+
 ## Tools
 
 | Tool | Description |
