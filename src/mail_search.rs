@@ -3,8 +3,10 @@
 //! `fetch-pdfs`; nothing is marked, moved or sent.
 
 use crate::fetch_pdfs;
+use crate::gmail_login;
 use crate::icloud_mail;
 use crate::imap_readonly;
+use crate::keychain;
 use crate::outlook_login;
 use chrono::{DateTime, NaiveDate, SecondsFormat, Utc};
 use serde_json::json;
@@ -12,6 +14,7 @@ use std::future::Future;
 use std::io::Write;
 use std::time::Duration;
 
+pub use crate::mail_search_gmail::run_gmail_api;
 pub use crate::mail_search_graph::run_outlook;
 pub use crate::mail_search_imap::{run_gmail, run_icloud};
 
@@ -25,9 +28,16 @@ const MAX_SNIPPET_CHARS: usize = 500;
 const TIMEOUT: Duration = Duration::from_secs(60);
 
 pub enum Provider {
+    /// Over IMAP with an app password.
     Gmail,
+    /// Over the Gmail API with the grant of `gmail-login`; names the entry of its client.
+    GmailApi {
+        client_service: String,
+    },
     ICloud,
-    Outlook { client_id: String },
+    Outlook {
+        client_id: String,
+    },
 }
 
 pub struct Options {
@@ -53,6 +63,7 @@ pub(crate) struct Line {
 
 pub fn parse_args(args: &[String]) -> Result<Options, &'static str> {
     let (mut provider, mut service, mut login, mut client_id) = (None, None, None, None);
+    let mut client_service = None;
     let (mut text, mut since, mut max) = (None, None, DEFAULT_MAX);
     let mut rest = args.iter();
     while let Some(flag) = rest.next() {
@@ -62,6 +73,7 @@ pub fn parse_args(args: &[String]) -> Result<Options, &'static str> {
             "--keychain-service" => service = Some(value.clone()),
             "--login" => login = Some(value.clone()),
             "--client-id" => client_id = Some(value.clone()),
+            "--client-keychain-service" => client_service = Some(value.clone()),
             "--text" => text = Some(value.clone()),
             "--since" => since = Some(fetch_pdfs::parse_day(value).ok_or(USAGE)?),
             "--max" => max = value.parse().map_err(|_| USAGE)?,
@@ -69,7 +81,12 @@ pub fn parse_args(args: &[String]) -> Result<Options, &'static str> {
         }
     }
     let provider = match (provider.ok_or(USAGE)?, client_id) {
-        ("gmail", None) => Provider::Gmail,
+        ("gmail", None) => match client_service.take() {
+            None => Provider::Gmail,
+            // The grant belongs to one account: there is no other name to sign in with.
+            Some(client_service) if login.is_none() => Provider::GmailApi { client_service },
+            Some(_) => return Err(USAGE),
+        },
         ("icloud", None) => Provider::ICloud,
         ("outlook", Some(client_id))
             if login.is_none() && outlook_login::valid_client_id(&client_id) =>
@@ -78,7 +95,7 @@ pub fn parse_args(args: &[String]) -> Result<Options, &'static str> {
         }
         _ => return Err(USAGE),
     };
-    if !(1..=MAX_RESULTS).contains(&max) {
+    if client_service.is_some() || !(1..=MAX_RESULTS).contains(&max) {
         return Err(USAGE);
     }
     let options = Options {
@@ -134,6 +151,13 @@ pub async fn main(args: &[String]) -> Result<(), &'static str> {
             let (host, port) = (imap_readonly::IMAP_HOST, imap_readonly::IMAP_PORT);
             let stream = within(options.timeout, fetch_pdfs::connect(host, port)).await??;
             run_gmail(stream, &credential, &options, &mut stdout).await
+        }
+        Provider::GmailApi { client_service } => {
+            let client = gmail_login::load_client(client_service, &keychain::SystemSecurity)?;
+            let at = gmail_login::Endpoints::google()?;
+            let http = outlook_login::http()?;
+            let session = gmail_login::renew(&http, &at, &client, &credential).await?;
+            run_gmail_api(&session, &options, &mut stdout).await
         }
         Provider::ICloud => {
             let open = || fetch_pdfs::connect(icloud_mail::IMAP_HOST, icloud_mail::IMAP_PORT);

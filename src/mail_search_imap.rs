@@ -5,7 +5,7 @@ use crate::imap_readonly::{self, ImapStream, Mailbox};
 use crate::keychain::Credential;
 use crate::mail_search::{print, snippet, summary, within, words, Line, Options};
 use async_imap::imap_proto::NameAttribute;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use mail_parser::MessageParser;
 use std::cmp::Reverse;
 use std::collections::HashSet;
@@ -87,6 +87,19 @@ async fn listed<S: ImapStream>(
 }
 
 fn gmail_criteria(options: &Options) -> Result<Criteria, &'static str> {
+    let query = gmail_query(options, |day| day.format("%Y/%m/%d").to_string())?;
+    Ok(if query.is_ascii() {
+        Criteria::Plain(format!("X-GM-RAW {}", imap_readonly::quote_query(&query)?))
+    } else {
+        Criteria::Utf8(String::new(), vec![("X-GM-RAW", query)])
+    })
+}
+
+/// What a search means in Gmail's own syntax. `day` writes the value of `after:`.
+pub(crate) fn gmail_query(
+    options: &Options,
+    day: fn(NaiveDate) -> String,
+) -> Result<String, &'static str> {
     let mut query = match &options.text {
         // Quoted, a word is searched as written: no operator in it applies.
         Some(text) => {
@@ -100,13 +113,9 @@ fn gmail_criteria(options: &Options) -> Result<Criteria, &'static str> {
         None => "-in:drafts -in:sent".to_string(),
     };
     if let Some(since) = options.since {
-        query.push_str(&format!(" after:{}", since.format("%Y/%m/%d")));
+        query.push_str(&format!(" after:{}", day(since)));
     }
-    Ok(if query.is_ascii() {
-        Criteria::Plain(format!("X-GM-RAW {}", imap_readonly::quote_query(&query)?))
-    } else {
-        Criteria::Utf8(String::new(), vec![("X-GM-RAW", query)])
-    })
+    Ok(query)
 }
 
 fn icloud_criteria(options: &Options) -> Result<Criteria, &'static str> {
@@ -258,7 +267,12 @@ async fn emit<S: ImapStream>(
 }
 
 /// The `Message-ID` is the id when there is one: it survives a move between mailboxes.
-fn read_mail(raw: &[u8], fallback: String, date: DateTime<Utc>, with_body: bool) -> Line {
+pub(crate) fn read_mail(
+    raw: &[u8],
+    fallback: String,
+    date: DateTime<Utc>,
+    with_body: bool,
+) -> Line {
     let mut line = Line {
         id: fallback,
         date,

@@ -14,6 +14,8 @@ mod config;
 mod fetch_cursor;
 #[path = "../src/fetch_pdfs.rs"]
 mod fetch_pdfs;
+#[path = "../src/gmail_login.rs"]
+mod gmail_login;
 #[path = "../src/icloud.rs"]
 mod icloud;
 #[path = "../src/icloud_mail.rs"]
@@ -24,6 +26,8 @@ mod imap_readonly;
 mod keychain;
 #[path = "../src/mail_search.rs"]
 mod mail_search;
+#[path = "../src/mail_search_gmail.rs"]
+mod mail_search_gmail;
 #[path = "../src/mail_search_graph.rs"]
 mod mail_search_graph;
 #[path = "../src/mail_search_imap.rs"]
