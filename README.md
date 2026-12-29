@@ -287,6 +287,22 @@ With `fetch-pdfs`:
 - A date in `--query` starts at midnight in California, as the Gmail API reads it; use seconds (`after:1772582400`) for an exact start.
 - A quote or parenthesis left open is `query_invalid`. More than 10,000 matches are `too_many_messages`. If Google fails during the search, nothing is saved: run it again.
 
+## A grant that only sends, kept by another program
+
+For a service of yours that sends mail once a person approves it. `gmail-send-login` signs in, hands the grant to that service's secret store and forgets it. It sends nothing, and it does not change `EMAIL_MCP_ALLOW_SEND` or any account of this server.
+
+```bash
+email-mcp gmail-send-login --account you@example.com --client-keychain-service my-google-send-client \
+  --deliver-to /absolute/path/to/program its arguments
+```
+
+- It asks Google for `gmail.send`, plus `openid email` to know whose grant it is; those two open no mail. A grant with any other permission is `scope_excessive`, one without `gmail.send` is `scope_missing`, and another account is `account_mismatch`.
+- The program gets one JSON object on its standard input: `provider`, `account`, `scope`, `client_id`, `client_secret`, `refresh_token`. It runs without a shell and what it prints is dropped. Everything after its path is passed to it.
+- Nothing secret is printed, written to disk or kept in the keychain here. Where it ends up depends on that program: use one that stores secrets, such as `wrangler secret put`.
+- `delivered` means the program ended with 0, not that it read or stored the grant: check it there.
+- If the program does not end with 0 within two minutes the error is `delivery_failed`. The grant may or may not be stored: check there, remove the app from the Google Account if in doubt, and sign in again. `keeper_missing` comes before the person is asked.
+- Use a Google Cloud project other than the one that reads: withdrawing the app then leaves reading as it is.
+
 ## Tools
 
 | Tool | Description |

@@ -1,5 +1,7 @@
 //! A local HTTP stub of Google's token endpoint and Gmail API. All data is made up.
 
+pub mod person;
+
 use crate::{gmail_login, keychain};
 use base64::engine::general_purpose::URL_SAFE;
 use base64::Engine;
@@ -23,6 +25,8 @@ pub struct Google {
     pub scope: String,
     pub owner: &'static str,
     pub token_error: Option<&'static str>,
+    /// Joined to the answer of the token address, over what it says by default.
+    pub token_extra: Value,
     /// Ids newest first; each is a message a day older than the one before it.
     pub ids: Vec<&'static str>,
     pub page_size: usize,
@@ -37,6 +41,7 @@ pub fn google() -> Google {
         scope: format!("{READ} {EMAIL} openid"),
         owner: ACCOUNT,
         token_error: None,
+        token_extra: json!({}),
         ids: vec!["m1", "m2", "m3"],
         page_size: 2,
         endless: false,
@@ -52,10 +57,12 @@ pub fn reply(google: &Google, path: &str) -> (u16, Value) {
     if path == "/token" {
         return match google.token_error {
             Some(error) => (400, json!({ "error": error })),
-            None => (
-                200,
-                json!({ "access_token": ACCESS, "refresh_token": REFRESH, "scope": google.scope }),
-            ),
+            None => {
+                let mut body = json!({ "access_token": ACCESS, "refresh_token": REFRESH, "scope": google.scope });
+                let extra = google.token_extra.as_object().unwrap().clone();
+                body.as_object_mut().unwrap().extend(extra);
+                (200, body)
+            }
         };
     }
     if path == "/api/users/me/profile" {

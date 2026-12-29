@@ -12,6 +12,7 @@ mod gmail;
 mod gmail_attachments;
 mod gmail_login;
 mod gmail_mail;
+mod gmail_send_login;
 mod icloud;
 mod icloud_mail;
 mod imap_readonly;
@@ -43,6 +44,7 @@ async fn main() -> Result<()> {
     let finished = match args.first().map(String::as_str) {
         Some("fetch-pdfs") => Some(fetch_pdfs::main(&args[1..]).await),
         Some("gmail-login") => Some(gmail_login::main(&args[1..]).await),
+        Some("gmail-send-login") => Some(gmail_send_login::main(&args[1..]).await),
         Some("outlook-login") => Some(outlook_login::main(&args[1..]).await),
         Some("search") => Some(mail_search::main(&args[1..]).await),
         _ => None,

@@ -16,7 +16,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 const USAGE: &str = "usage_invalid";
-const WAIT: Duration = Duration::from_secs(900);
+pub const WAIT: Duration = Duration::from_secs(900);
 /// A connection that sends nothing, as browsers open ahead of time, is dropped.
 const REQUEST_WAIT: Duration = Duration::from_secs(5);
 const MAX_REQUEST_BYTES: usize = 32 * 1024;
@@ -43,8 +43,8 @@ impl Endpoints {
 /// The "Desktop app" client Google issues. Deliberately not `Debug`: it holds a secret.
 #[derive(Deserialize)]
 pub struct Client {
-    client_id: String,
-    client_secret: String,
+    pub client_id: String,
+    pub client_secret: String,
 }
 
 #[derive(Deserialize)]
@@ -130,6 +130,32 @@ pub async fn connect(
     wait: Duration,
     output: &mut (dyn Write + Send),
 ) -> Result<(), &'static str> {
+    let scope = policy::scope(&Provider::Gmail, true);
+    let body = authorize(http, at, client, account, scope, wait, output).await?;
+    let grant = read_only_grant(body)?;
+    let session = session(http, at, grant.access_token);
+    let profile = session
+        .json(&format!("{}/users/me/profile", session.graph))
+        .await?;
+    let owner = profile["emailAddress"].as_str().ok_or("provider_error")?;
+    if !owner.eq_ignore_ascii_case(account) {
+        return Err("account_mismatch");
+    }
+    save(&grant.refresh_token.ok_or("grant_not_renewable")?)?;
+    say(output, &json!({ "status": "connected" }))
+}
+
+/// Asks the person for `scope` in the browser and returns Google's answer as it came: what
+/// was granted, and by whom, is for the caller to check.
+pub async fn authorize(
+    http: &reqwest::Client,
+    at: &Endpoints,
+    client: &Client,
+    account: &str,
+    scope: &str,
+    wait: Duration,
+    output: &mut (dyn Write + Send),
+) -> Result<Value, &'static str> {
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .map_err(|_| "connection_failed")?;
@@ -144,7 +170,7 @@ pub async fn connect(
         ("client_id", client.client_id.as_str()),
         ("redirect_uri", redirect.as_str()),
         ("response_type", "code"),
-        ("scope", policy::scope(&Provider::Gmail, true)),
+        ("scope", scope),
         ("access_type", "offline"),
         ("prompt", "consent"),
         ("login_hint", account),
@@ -179,17 +205,7 @@ pub async fn connect(
     if status != 200 {
         return Err("login_failed");
     }
-    let grant = read_only_grant(body)?;
-    let session = session(http, at, grant.access_token);
-    let profile = session
-        .json(&format!("{}/users/me/profile", session.graph))
-        .await?;
-    let owner = profile["emailAddress"].as_str().ok_or("provider_error")?;
-    if !owner.eq_ignore_ascii_case(account) {
-        return Err("account_mismatch");
-    }
-    save(&grant.refresh_token.ok_or("grant_not_renewable")?)?;
-    say(output, &json!({ "status": "connected" }))
+    Ok(body)
 }
 
 /// The session's `graph` is the address of the API its token was issued for.
