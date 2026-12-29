@@ -4,7 +4,7 @@
 use crate::mail_search::{print, snippet, summary, within, Line, Options};
 use crate::mail_search_imap::{gmail_query, read_mail};
 use crate::outlook_login::Session;
-use chrono::DateTime;
+use chrono::{DateTime, NaiveDate, NaiveTime};
 use serde_json::Value;
 use std::cmp::Reverse;
 use std::collections::HashSet;
@@ -23,7 +23,7 @@ pub async fn run_gmail_api(
     options: &Options,
     output: &mut (dyn Write + Send),
 ) -> Result<(), &'static str> {
-    let query = gmail_query(options)?;
+    let query = gmail_query(options, start_of_day)?;
     let (ids, more) = list(session, &query, options).await?;
     let (mut lines, mut seen, mut failed) = (Vec::new(), HashSet::new(), 0);
     for id in &ids {
@@ -47,6 +47,15 @@ pub async fn run_gmail_api(
     }
     let complete = !more && failed == 0;
     summary(ids.len(), lines.len(), failed, complete, output)
+}
+
+/// The API reads a plain date as midnight in California, which would leave out the first hours
+/// of the day: seconds start it at 00:00 UTC, as in Outlook.
+fn start_of_day(day: NaiveDate) -> String {
+    day.and_time(NaiveTime::MIN)
+        .and_utc()
+        .timestamp()
+        .to_string()
 }
 
 /// The ids of the matches, and whether there are more than were listed.

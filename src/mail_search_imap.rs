@@ -5,7 +5,7 @@ use crate::imap_readonly::{self, ImapStream, Mailbox};
 use crate::keychain::Credential;
 use crate::mail_search::{print, snippet, summary, within, words, Line, Options};
 use async_imap::imap_proto::NameAttribute;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use mail_parser::MessageParser;
 use std::cmp::Reverse;
 use std::collections::HashSet;
@@ -87,7 +87,7 @@ async fn listed<S: ImapStream>(
 }
 
 fn gmail_criteria(options: &Options) -> Result<Criteria, &'static str> {
-    let query = gmail_query(options)?;
+    let query = gmail_query(options, |day| day.format("%Y/%m/%d").to_string())?;
     Ok(if query.is_ascii() {
         Criteria::Plain(format!("X-GM-RAW {}", imap_readonly::quote_query(&query)?))
     } else {
@@ -95,8 +95,11 @@ fn gmail_criteria(options: &Options) -> Result<Criteria, &'static str> {
     })
 }
 
-/// What a search means in Gmail's own syntax, the same over IMAP and over its API.
-pub(crate) fn gmail_query(options: &Options) -> Result<String, &'static str> {
+/// What a search means in Gmail's own syntax. `day` writes the value of `after:`.
+pub(crate) fn gmail_query(
+    options: &Options,
+    day: fn(NaiveDate) -> String,
+) -> Result<String, &'static str> {
     let mut query = match &options.text {
         // Quoted, a word is searched as written: no operator in it applies.
         Some(text) => {
@@ -110,7 +113,7 @@ pub(crate) fn gmail_query(options: &Options) -> Result<String, &'static str> {
         None => "-in:drafts -in:sent".to_string(),
     };
     if let Some(since) = options.since {
-        query.push_str(&format!(" after:{}", since.format("%Y/%m/%d")));
+        query.push_str(&format!(" after:{}", day(since)));
     }
     Ok(query)
 }

@@ -256,7 +256,7 @@ email-mcp search --provider gmail --keychain-service my-mail --since 2026-12-26
 An app password opens IMAP and also sends. With `--client-keychain-service`, `search` uses the Gmail API with a grant that only reads (`gmail.readonly`).
 
 1. In Google Cloud Console, enable the **Gmail API**, create a "Desktop app" OAuth client and download its JSON.
-2. Keep that JSON, on one line as downloaded, as the password of a keychain entry. Keychain Access works; so does `security add-generic-password -s my-google-client -a client -w`, which asks for it.
+2. Keep that JSON, on one line as downloaded, as the password of an entry made in Keychain Access. The prompt of `security … -w` cuts it at 128 characters, which ends in `client_invalid`.
 3. Sign in once, then search:
 
 ```bash

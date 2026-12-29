@@ -158,7 +158,7 @@ async fn pages_the_matches_and_prints_them_like_imap() {
     assert_eq!(result, Ok(()));
     assert_eq!(
         queries(&paths),
-        ["\"reunión\" \"from:x\" -in:drafts after:2026/03/01"; 2]
+        ["\"reunión\" \"from:x\" -in:drafts after:1772323200"; 2]
     );
     assert_eq!(
         lines[0],
@@ -178,7 +178,7 @@ async fn pages_the_matches_and_prints_them_like_imap() {
     );
 
     let (_, lines, paths) = search(google(), None, 1).await;
-    assert_eq!(queries(&paths)[0], "-in:drafts -in:sent after:2026/03/01");
+    assert_eq!(queries(&paths)[0], "-in:drafts -in:sent after:1772323200");
     assert_eq!(lines.len(), 2);
     assert_eq!(lines[1]["messages_matched"], 3);
     let fetched = paths.iter().filter(|p| p.contains("format=")).count();
