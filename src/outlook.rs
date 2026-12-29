@@ -86,8 +86,9 @@ impl OutlookClient {
 
     pub async fn get_message(&self, message_id: &str) -> Result<Value> {
         let url = format!(
-            "https://graph.microsoft.com/v1.0/me/messages/{}",
-            message_id
+            "{}/me/messages/{}",
+            self.api_base,
+            urlencoding::encode(message_id)
         );
         let msg: Value = self
             .http

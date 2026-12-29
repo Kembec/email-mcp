@@ -51,8 +51,10 @@ impl GmailClient {
         };
 
         let url = format!(
-            "https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults={}&labelIds={}",
-            max, label
+            "{}/messages?maxResults={}&labelIds={}",
+            self.api_base,
+            max,
+            urlencoding::encode(label)
         );
 
         let list: Value = self
@@ -107,8 +109,9 @@ impl GmailClient {
 
     pub async fn get_message(&self, message_id: &str) -> Result<Value> {
         let url = format!(
-            "https://gmail.googleapis.com/gmail/v1/users/me/messages/{}?format=full",
-            message_id
+            "{}/messages/{}?format=full",
+            self.api_base,
+            urlencoding::encode(message_id)
         );
         let msg: Value = self
             .http

@@ -91,7 +91,7 @@ enabled = true
 3. Create OAuth2 credentials → Desktop app → copy Client ID and Client Secret
 4. Add `http://127.0.0.1` to Authorized redirect URIs (any port)
 
-For a read-only account add the `gmail.readonly` scope to the consent screen (see [Read-only accounts](#read-only-accounts)).
+Add the `gmail.readonly` scope to the consent screen (see [Read-only accounts](#read-only-accounts)).
 
 Then call `auth_start`:
 
@@ -150,14 +150,21 @@ Outlook uses **device code flow**: the tool returns a short URL and a code (e.g.
 
 ## Read-only accounts
 
-Pass `"read_only": true` to `auth_start`. The choice is stored with the account and used on every token refresh.
+An account only reads unless you ask otherwise, and the server does not send: `send_message` is not listed and is refused. The choice is stored with the account and used on every token refresh.
 
 | Provider | Scopes requested |
 |----------|------------------|
 | Gmail | `gmail.readonly`, `userinfo.email` |
 | Outlook | `Mail.Read`, `User.Read`, `offline_access` |
 
-`send_message` is refused on a read-only account before any network call. `auth_add_icloud` also takes `read_only`, but there it only blocks `send_message`: an app-specific password always has full access. Without `read_only`, accounts keep full access (`gmail.modify`; `Mail.ReadWrite` + `Mail.Send`). To change the mode, run `auth_start` again with the same `account_id`; revoke the previous grant in your Google or Microsoft account if you want the old permissions gone.
+To send, both steps are needed:
+
+1. Start the server with `EMAIL_MCP_ALLOW_SEND=1` in its environment. No tool call can turn it on.
+2. Pass `"read_only": false` to `auth_start` or `auth_add_icloud`. `auth_start` then asks for full access (`gmail.modify`; `Mail.ReadWrite` + `Mail.Send`). Both are refused without the first step.
+
+`send_message` is refused on a read-only account before any network call. For iCloud, `read_only` only blocks `send_message`: an app-specific password always has full access.
+
+Accounts saved with full access by an earlier version still read and, without the first step, do not send. Their stored grant could still send outside this server. To narrow one, revoke the app's access in your Google or Microsoft account and run `auth_start` again with the same `account_id`. Revoke first: a provider that still holds the old consent may grant it again, and a read-only sign-in that receives more than reading is refused and leaves the account as it was.
 
 ## Attachments
 
@@ -263,7 +270,7 @@ email-mcp search --provider gmail --keychain-service my-mail --since 2026-12-26
 | `get_message` | Get full content of a specific email |
 | `list_attachments` | List the attachments of an email (Gmail, Outlook) |
 | `download_attachment` | Save an attachment to a local directory (Gmail, Outlook) |
-| `send_message` | Send an email (supports `to`, `cc`); refused on read-only accounts |
+| `send_message` | Send an email (supports `to`, `cc`); only with `EMAIL_MCP_ALLOW_SEND=1`, and refused on read-only accounts |
 | `search_messages` | Search emails (Gmail: `from:`, `subject:`, `has:attachment` etc; Outlook: KQL) |
 
 All tools require `account_id` to select the account.

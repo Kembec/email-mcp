@@ -3,7 +3,16 @@
 use serde_json::{json, Value};
 
 #[allow(dead_code)] // the tests include this file by path and do not list tools
-pub fn list() -> Value {
+pub fn list(sending_allowed: bool) -> Value {
+    let mut tools = all();
+    if let (false, Some(tools)) = (sending_allowed, tools.as_array_mut()) {
+        tools.retain(|tool| tool["name"] != "send_message");
+    }
+    tools
+}
+
+#[allow(dead_code)]
+fn all() -> Value {
     json!([
         {
             "name": "list_accounts",
@@ -20,7 +29,7 @@ pub fn list() -> Value {
                     "account_id": { "type": "string", "description": "Unique label for this account (e.g. 'work', 'personal')" },
                     "client_id": { "type": "string", "description": "OAuth2 client ID from Google Cloud Console or Azure AD" },
                     "client_secret": { "type": "string", "description": "OAuth2 client secret (required for Gmail; optional for Outlook public clients)" },
-                    "read_only": { "type": "boolean", "description": "Ask only for read access; send_message is refused on this account (default false)" },
+                    "read_only": { "type": "boolean", "description": "Ask only for read access (default true). false asks for full access, and is refused unless the server allows sending" },
                     "tenant": { "type": "string", "description": "Outlook only: consumers (default), organizations, common, a tenant GUID or a domain" }
                 },
                 "required": ["provider", "account_id", "client_id"]
@@ -35,7 +44,7 @@ pub fn list() -> Value {
                     "account_id": { "type": "string" },
                     "email": { "type": "string", "description": "iCloud email (e.g. user@icloud.com)" },
                     "app_password": { "type": "string", "description": "App-Specific Password from appleid.apple.com" },
-                    "read_only": { "type": "boolean", "description": "Refuse send_message for this account (default false). The password itself still has full access" }
+                    "read_only": { "type": "boolean", "description": "Refuse send_message for this account (default true). The password itself still has full access" }
                 },
                 "required": ["account_id", "email", "app_password"]
             }
