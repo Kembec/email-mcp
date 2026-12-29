@@ -1,6 +1,6 @@
 {
   "name": "@kembec/email-mcp-linux-x64",
-  "version": "0.1.10",
+  "version": "0.1.11",
   "description": "email-mcp binary for linux x64",
   "os": [
     "linux"
