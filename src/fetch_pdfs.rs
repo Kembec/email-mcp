@@ -2,6 +2,8 @@
 
 use crate::attachments::{self, MAX_ATTACHMENT_BYTES};
 use crate::fetch_cursor::{Cursor, Scope, Walk};
+use crate::gmail_login;
+use crate::gmail_mail;
 use crate::icloud_mail;
 use crate::imap_readonly::{self, ImapStream, Mailbox};
 use crate::keychain::{self, Credential};
@@ -22,6 +24,11 @@ pub const MAX_MESSAGE_BYTES: u64 = 35 * 1024 * 1024;
 pub enum Source {
     Gmail {
         query: String,
+    },
+    /// Over the Gmail API with the grant of `gmail-login`; names the entry of its client.
+    GmailApi {
+        query: String,
+        client_service: String,
     },
     ICloud {
         since: chrono::NaiveDate,
@@ -59,7 +66,7 @@ pub struct Totals {
 pub fn parse_args(args: &[String]) -> Result<Options, &'static str> {
     const USAGE: &str = "usage_invalid";
     let (mut service, mut query, mut out, mut cursor) = (None, None, None, None);
-    let (mut login, mut client_id) = (None, None);
+    let (mut login, mut client_id, mut client_service) = (None, None, None);
     let (mut max, mut list_only) = (DEFAULT_MAX, false);
     let (mut provider, mut since, mut from) = (None, None, Vec::new());
     let mut rest = args.iter();
@@ -73,6 +80,7 @@ pub fn parse_args(args: &[String]) -> Result<Options, &'static str> {
             "--keychain-service" => service = Some(value.clone()),
             "--login" => login = Some(value.clone()),
             "--client-id" => client_id = Some(value.clone()),
+            "--client-keychain-service" => client_service = Some(value.clone()),
             "--query" => query = Some(value.clone()),
             "--provider" => provider = Some(value.as_str()),
             "--since" => since = Some(parse_day(value).ok_or(USAGE)?),
@@ -88,9 +96,18 @@ pub fn parse_args(args: &[String]) -> Result<Options, &'static str> {
         return Err(USAGE);
     }
     let source = match provider {
-        "gmail" if since.is_none() && from.is_empty() => Source::Gmail {
-            query: query.ok_or(USAGE)?,
-        },
+        "gmail" if since.is_none() && from.is_empty() => {
+            let query = query.ok_or(USAGE)?;
+            match client_service.take() {
+                None => Source::Gmail { query },
+                // The grant belongs to one account: there is no other name to sign in with.
+                Some(client_service) if login.is_none() => Source::GmailApi {
+                    query,
+                    client_service,
+                },
+                Some(_) => return Err(USAGE),
+            }
+        }
         "icloud" if query.is_none() && from.len() <= MAX_SENDERS => Source::ICloud {
             since: since.ok_or(USAGE)?,
             from,
@@ -115,7 +132,7 @@ pub fn parse_args(args: &[String]) -> Result<Options, &'static str> {
         list_only,
         cursor,
     };
-    if !(1..=MAX_MESSAGES).contains(&options.max) {
+    if client_service.is_some() || !(1..=MAX_MESSAGES).contains(&options.max) {
         return Err(USAGE);
     }
     attachments::check_directory(&options.out).map_err(|_| "out_invalid")?;
@@ -131,6 +148,14 @@ pub async fn main(args: &[String]) -> Result<(), &'static str> {
             let credential = credential_for(&options.service, options.login.as_deref())?;
             let stream = connect(imap_readonly::IMAP_HOST, imap_readonly::IMAP_PORT).await?;
             run(stream, &credential, &options, &mut stdout).await
+        }
+        Source::GmailApi {
+            query,
+            client_service,
+        } => {
+            let credential = credential_for(&options.service, None)?;
+            let session = gmail_session(client_service, &credential).await?;
+            gmail_mail::run(&session, &credential, query, &options, &mut stdout).await
         }
         Source::ICloud { since, from } => {
             let criteria = icloud_mail::criteria(*since, from)?;
@@ -160,6 +185,15 @@ pub(crate) fn credential_for(
         credential.account = login.to_string();
     }
     Ok(credential)
+}
+
+pub(crate) async fn gmail_session(
+    client_service: &str,
+    credential: &Credential,
+) -> Result<Session, &'static str> {
+    let client = gmail_login::load_client(client_service, &keychain::SystemSecurity)?;
+    let google = gmail_login::Endpoints::google()?;
+    gmail_login::renew(&outlook_login::http()?, &google, &client, credential).await
 }
 
 /// Renews the saved grant; its replacement goes back to the same keychain entry.

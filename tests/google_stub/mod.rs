@@ -1,6 +1,8 @@
 //! A local HTTP stub of Google's token endpoint and Gmail API. All data is made up.
 
 use crate::{gmail_login, keychain};
+use base64::engine::general_purpose::URL_SAFE;
+use base64::Engine;
 use serde_json::{json, Value};
 use std::io;
 use std::sync::{Arc, Mutex};
@@ -12,6 +14,8 @@ pub const REFRESH: &str = "refresh-token-value";
 pub const SECRET: &str = "client-secret-value";
 pub const ACCOUNT: &str = "a@example.com";
 pub const READ: &str = "https://www.googleapis.com/auth/gmail.readonly";
+/// 2026-03-04, 04:53:20 UTC.
+pub const NEWEST_MILLIS: u64 = 1_772_600_000_000;
 pub const EMAIL: &str = "https://www.googleapis.com/auth/userinfo.email";
 
 #[derive(Clone)]
@@ -24,6 +28,8 @@ pub struct Google {
     pub page_size: usize,
     pub endless: bool,
     pub broken: Vec<&'static str>,
+    /// Listed, but no longer there when read whole.
+    pub gone: Vec<&'static str>,
 }
 
 pub fn google() -> Google {
@@ -35,6 +41,7 @@ pub fn google() -> Google {
         page_size: 2,
         endless: false,
         broken: Vec::new(),
+        gone: Vec::new(),
     }
 }
 
@@ -74,12 +81,26 @@ pub fn reply(google: &Google, path: &str) -> (u16, Value) {
         return (200, body);
     }
     let (id, query) = rest[1..].split_once('?').unwrap();
-    assert!(query.starts_with("format=metadata&"), "{query}");
     if google.broken.contains(&id) {
         return (500, json!({}));
     }
     let place = google.ids.iter().position(|known| *known == id).unwrap();
-    let millis = 1_772_600_000_000u64 - place as u64 * 86_400_000;
+    let millis = NEWEST_MILLIS - place as u64 * 86_400_000;
+    if query == "format=raw" {
+        if google.gone.contains(&id) {
+            return (404, json!({}));
+        }
+        let raw = format!(
+            "From: Bank <alerts@bank.example>\r\nContent-Type: application/pdf\r\n\
+             Content-Disposition: attachment; filename=\"{id}.pdf\"\r\n\r\n\
+             %PDF-1.7\n{id} \u{fb}\u{ff}\n%%EOF\r\n"
+        );
+        return (200, json!({ "id": id, "raw": URL_SAFE.encode(raw) }));
+    }
+    if query == "format=minimal" {
+        return (200, json!({ "internalDate": millis.to_string() }));
+    }
+    assert!(query.starts_with("format=metadata&"), "{query}");
     let message = json!({
         "internalDate": millis.to_string(),
         "snippet": "Tom &amp; Ana&#39;s   &lt;note&gt; & more",

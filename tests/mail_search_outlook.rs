@@ -10,12 +10,16 @@ use tokio::net::TcpListener;
 mod attachments;
 #[path = "../src/config.rs"]
 mod config;
+#[path = "../src/fetch_arrivals.rs"]
+mod fetch_arrivals;
 #[path = "../src/fetch_cursor.rs"]
 mod fetch_cursor;
 #[path = "../src/fetch_pdfs.rs"]
 mod fetch_pdfs;
 #[path = "../src/gmail_login.rs"]
 mod gmail_login;
+#[path = "../src/gmail_mail.rs"]
+mod gmail_mail;
 #[path = "../src/icloud.rs"]
 mod icloud;
 #[path = "../src/icloud_mail.rs"]

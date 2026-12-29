@@ -81,13 +81,16 @@ impl Cursor {
         })
     }
 
-    /// The UIDs past the mark, oldest first, so a run cut short leaves nothing behind it.
-    pub fn unread(&self, key: &str, uid_validity: u32, uids: &[u32]) -> Vec<u32> {
-        let last = self
-            .marks
+    pub fn last(&self, key: &str, uid_validity: u32) -> Option<u32> {
+        self.marks
             .get(key)
             .filter(|mark| mark.uid_validity == uid_validity)
-            .map_or(0, |mark| mark.last_uid);
+            .map(|mark| mark.last_uid)
+    }
+
+    /// The UIDs past the mark, oldest first, so a run cut short leaves nothing behind it.
+    pub fn unread(&self, key: &str, uid_validity: u32, uids: &[u32]) -> Vec<u32> {
+        let last = self.last(key, uid_validity).unwrap_or(0);
         let mut unread: Vec<u32> = uids.iter().copied().filter(|&uid| uid > last).collect();
         unread.sort_unstable();
         unread

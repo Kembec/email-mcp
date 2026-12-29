@@ -3,10 +3,8 @@
 //! `fetch-pdfs`; nothing is marked, moved or sent.
 
 use crate::fetch_pdfs;
-use crate::gmail_login;
 use crate::icloud_mail;
 use crate::imap_readonly;
-use crate::keychain;
 use crate::outlook_login;
 use chrono::{DateTime, NaiveDate, SecondsFormat, Utc};
 use serde_json::json;
@@ -153,10 +151,7 @@ pub async fn main(args: &[String]) -> Result<(), &'static str> {
             run_gmail(stream, &credential, &options, &mut stdout).await
         }
         Provider::GmailApi { client_service } => {
-            let client = gmail_login::load_client(client_service, &keychain::SystemSecurity)?;
-            let at = gmail_login::Endpoints::google()?;
-            let http = outlook_login::http()?;
-            let session = gmail_login::renew(&http, &at, &client, &credential).await?;
+            let session = fetch_pdfs::gmail_session(client_service, &credential).await?;
             run_gmail_api(&session, &options, &mut stdout).await
         }
         Provider::ICloud => {
