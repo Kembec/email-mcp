@@ -22,7 +22,7 @@ pub async fn handle_line(line: &str, state: &Arc<AppState>) -> Option<String> {
         "tools/list" => json!({
             "jsonrpc": "2.0",
             "id": id,
-            "result": { "tools": crate::tools::list() }
+            "result": { "tools": crate::tools::list(state.sending_allowed) }
         }),
         "tools/call" => {
             let params = req.get("params")?;

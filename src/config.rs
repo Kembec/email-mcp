@@ -57,8 +57,13 @@ pub struct PendingAuth {
     pub read_only: bool,
 }
 
+/// Whoever configures the server turns sending on; no tool call can.
+pub const ALLOW_SEND_VAR: &str = "EMAIL_MCP_ALLOW_SEND";
+
 pub struct AppState {
     pub config_dir: PathBuf,
+    /// Off unless the environment says so. While off, no permission to send is asked for either.
+    pub sending_allowed: bool,
     // Copy of accounts.json, re-read before each use: another process may have changed an account,
     // and a stale copy must not bring back its old access. The Mutex serializes this process.
     accounts: Mutex<Vec<Account>>,
@@ -77,7 +82,9 @@ impl AppState {
                 .unwrap_or_else(|| PathBuf::from("."))
                 .join("email-mcp")
         };
-        Self::with_dir(config_dir)
+        let mut state = Self::with_dir(config_dir)?;
+        state.sending_allowed = std::env::var(ALLOW_SEND_VAR).is_ok_and(|value| value == "1");
+        Ok(state)
     }
 
     pub fn with_dir(config_dir: PathBuf) -> Result<Self> {
@@ -95,6 +102,7 @@ impl AppState {
 
         Ok(Self {
             config_dir,
+            sending_allowed: false,
             accounts: Mutex::new(accounts),
             pending_auths: Mutex::new(HashMap::new()),
             background_tasks: Mutex::new(Vec::new()),
