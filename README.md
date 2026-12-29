@@ -251,6 +251,26 @@ email-mcp search --provider gmail --keychain-service my-mail --since 2026-12-26
 - Nothing is marked, moved or sent. Over 2 MB, a Gmail or iCloud message has an empty `snippet`; Outlook's is Graph's preview (about 255 characters) and no message is downloaded.
 - In Gmail and iCloud, `id` is the `Message-ID`, and copies with the same one are returned once.
 
+## Searching Gmail without a password that can send
+
+An app password opens IMAP and also sends. With `--client-keychain-service`, `search` uses the Gmail API with a grant that only reads (`gmail.readonly`).
+
+1. In Google Cloud Console, enable the **Gmail API**, create a "Desktop app" OAuth client and download its JSON.
+2. Keep that JSON, on one line as downloaded, as the password of a keychain entry. Keychain Access works; so does `security add-generic-password -s my-google-client -a client -w`, which asks for it.
+3. Sign in once, then search:
+
+```bash
+email-mcp gmail-login --keychain-service my-gmail-read --account you@example.com \
+  --client-keychain-service my-google-client
+email-mcp search --provider gmail --keychain-service my-gmail-read \
+  --client-keychain-service my-google-client --text "factura de energía"
+```
+
+- `gmail-login` prints an address and waits up to 15 minutes for the browser to return to this machine. The grant is kept only if it reads mail and nothing more (`scope_missing`, `scope_excessive`) and belongs to `--account` (`account_mismatch`). Other codes: `client_invalid`, `login_declined`, `login_blocked` (the organization does not allow the app), `code_expired`, `login_failed`.
+- Use a `--keychain-service` of its own: the grant replaces the password of an entry with the same name and account.
+- `search` sends only reads to the mailbox. Spam and trash are left out. `snippet` is Gmail's own preview. `--login` is not accepted.
+- `complete` is `false` with more than 10,000 matches, or when a message could not be read; those are counted in `mailboxes_failed`. `login_expired` means the grant lapsed or was withdrawn: sign in again.
+
 ## Tools
 
 | Tool | Description |

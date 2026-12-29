@@ -258,7 +258,7 @@ async fn read_up_to(
     Ok(Some(body))
 }
 
-async fn post(
+pub(crate) async fn post(
     http: &reqwest::Client,
     url: &str,
     form: &[(&str, &str)],
@@ -272,7 +272,7 @@ async fn post(
     Ok((status, body))
 }
 
-fn say(output: &mut (dyn Write + Send), line: &Value) -> Result<(), &'static str> {
+pub(crate) fn say(output: &mut (dyn Write + Send), line: &Value) -> Result<(), &'static str> {
     writeln!(output, "{line}")
         .and_then(|()| output.flush())
         .map_err(|_| "output_failed")

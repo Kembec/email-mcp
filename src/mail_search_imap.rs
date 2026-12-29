@@ -87,6 +87,16 @@ async fn listed<S: ImapStream>(
 }
 
 fn gmail_criteria(options: &Options) -> Result<Criteria, &'static str> {
+    let query = gmail_query(options)?;
+    Ok(if query.is_ascii() {
+        Criteria::Plain(format!("X-GM-RAW {}", imap_readonly::quote_query(&query)?))
+    } else {
+        Criteria::Utf8(String::new(), vec![("X-GM-RAW", query)])
+    })
+}
+
+/// What a search means in Gmail's own syntax, the same over IMAP and over its API.
+pub(crate) fn gmail_query(options: &Options) -> Result<String, &'static str> {
     let mut query = match &options.text {
         // Quoted, a word is searched as written: no operator in it applies.
         Some(text) => {
@@ -102,11 +112,7 @@ fn gmail_criteria(options: &Options) -> Result<Criteria, &'static str> {
     if let Some(since) = options.since {
         query.push_str(&format!(" after:{}", since.format("%Y/%m/%d")));
     }
-    Ok(if query.is_ascii() {
-        Criteria::Plain(format!("X-GM-RAW {}", imap_readonly::quote_query(&query)?))
-    } else {
-        Criteria::Utf8(String::new(), vec![("X-GM-RAW", query)])
-    })
+    Ok(query)
 }
 
 fn icloud_criteria(options: &Options) -> Result<Criteria, &'static str> {
@@ -258,7 +264,12 @@ async fn emit<S: ImapStream>(
 }
 
 /// The `Message-ID` is the id when there is one: it survives a move between mailboxes.
-fn read_mail(raw: &[u8], fallback: String, date: DateTime<Utc>, with_body: bool) -> Line {
+pub(crate) fn read_mail(
+    raw: &[u8],
+    fallback: String,
+    date: DateTime<Utc>,
+    with_body: bool,
+) -> Line {
     let mut line = Line {
         id: fallback,
         date,
