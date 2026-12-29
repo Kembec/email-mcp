@@ -5,6 +5,10 @@ edition = "2021"
 description = "Multi-account email MCP for Gmail, Outlook, and iCloud"
 license = "MIT"
 
+[lib]
+name = "mail_read"
+path = "src/lib.rs"
+
 [[bin]]
 name = "email-mcp"
 path = "src/main.rs"
